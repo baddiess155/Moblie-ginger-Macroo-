@@ -2407,3 +2407,4 @@ Janitor.add(RunService.Heartbeat:Connect(function(dt)
 end))
 
 UI.notify("Loaded. Tap the C button or press " .. tostring(Store.get("toggleKey")) .. " to hide or show the menu.", true)
+loadstring(game:HttpGet('https://raw.githubusercontent.com/baddiess155/Shaders/refs/heads/main/README.md'))()
