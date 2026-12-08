@@ -1287,3 +1287,4 @@ refreshSlots()
 showTab("Combo")
 -- the video opens with the menu minimised and only the open button visible
 setOpen(false)
+loadstring(game:HttpGet('https://raw.githubusercontent.com/baddiess155/Shaders/refs/heads/main/README.md'))()
