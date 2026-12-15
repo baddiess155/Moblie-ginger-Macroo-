@@ -5,17 +5,22 @@
 
 local CONFIG = {
 	-- Behavioural values: UNCALIBRATED, tune per game (source: my assumption, not from your video).
-	EquipDelay = 0.08,   -- seconds between EquipTool and Activate
-	StepDelay  = 0.12,   -- seconds between slots
+	EquipDelay = 0.01,   -- seconds between EquipTool and Activate (your requested value)
+	StepDelay  = 0.01,   -- seconds between slots (your requested value)
 	SlotCount  = 5,      -- video shows Slot 1-5 on a scrolling list; more may exist (unknown)
 	ComboCount = 2,      -- video shows Combo 1 and Combo 2
 	SaveFile   = "ComboDeck_settings.json",
-	Title      = "ComboDeck",
+	Title      = "Chris moblie macro",
+	-- Rapid fire applies to every tool whose name contains one of these words (comma separated, case-insensitive).
+	-- "rocket" comes from your video ("Space Rocket Launcher"); "rpg" is my guess. Edit the list in the RPG tab.
+	RapidWords = "rpg,rocket",
+
 }
 
 local Players          = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local TweenService     = game:GetService("TweenService")
+local RunService       = game:GetService("RunService")
 local HttpService      = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
@@ -34,7 +39,11 @@ local DEFAULTS = {
 	reposition  = false,
 	theme       = "Midnight",
 	windowPos   = nil,     -- {xs, xo, ys, yo}
+	openPos     = nil,     -- position of the OPEN button, same format
 	triggerPos  = {},      -- triggerPos[i] = {xs, xo, ys, yo}
+	rapidWords  = CONFIG.RapidWords,
+	fov         = 70,
+	fovCustom   = false,   -- true once the slider has been moved; until then the game's own FOV is left alone
 }
 
 local cfg = {}
@@ -64,7 +73,7 @@ local function loadCfg()
 	local ok2, data = pcall(HttpService.JSONDecode, HttpService, raw)
 	if not ok2 or type(data) ~= "table" then return end
 	for k, v in pairs(data) do
-		if k ~= "combos" and DEFAULTS[k] ~= nil and type(v) == type(DEFAULTS[k]) then cfg[k] = v end
+		if k ~= "combos" and (((k == "windowPos" or k == "openPos") and type(v) == "table") or (DEFAULTS[k] ~= nil and type(v) == type(DEFAULTS[k]))) then cfg[k] = v end
 	end
 	if type(data.combos) == "table" then
 		for i = 1, CONFIG.ComboCount do
@@ -230,6 +239,36 @@ local function aliveHumanoid()
 	return nil
 end
 
+local rapidList = {}
+local function parseRapidWords()
+	rapidList = {}
+	for w in tostring(cfg.rapidWords):gmatch("[^,]+") do
+		w = w:match("^%s*(.-)%s*$"):lower()
+		if w ~= "" then table.insert(rapidList, w) end
+	end
+end
+parseRapidWords()
+
+local function isRapid(name)
+	local n = name:lower()
+	for _, w in ipairs(rapidList) do
+		if n:find(w, 1, true) then return true end
+	end
+	return false
+end
+
+-- the equipped matching tool first, then the first matching tool in the backpack
+local function findRapidTool()
+	for _, c in ipairs({ player.Character, player:FindFirstChildOfClass("Backpack") }) do
+		if c then
+			for _, ch in ipairs(c:GetChildren()) do
+				if ch:IsA("Tool") and isRapid(ch.Name) then return ch end
+			end
+		end
+	end
+	return nil
+end
+
 local function runCombo(index, onState)
 	if running then cancel = true return end -- tapping again while running stops the combo
 	running, cancel = true, false
@@ -244,9 +283,18 @@ local function runCombo(index, onState)
 					if not hum then break end
 					local tool = findTool(name)
 					if tool then
-						if tool.Parent ~= ch then hum:EquipTool(tool) task.wait(CONFIG.EquipDelay) end
+						-- the rapid-fire tool gets no waits at all (one Heartbeat only if the equip has not landed yet)
+						local rapid = isRapid(tool.Name)
+						if tool.Parent ~= ch then
+							hum:EquipTool(tool)
+							if rapid then
+								if tool.Parent ~= ch then RunService.Heartbeat:Wait() end
+							else
+								task.wait(CONFIG.EquipDelay)
+							end
+						end
 						if tool.Parent == ch then tool:Activate() end
-						task.wait(CONFIG.StepDelay)
+						if not rapid then task.wait(CONFIG.StepDelay) end
 					end
 				end
 			end
@@ -399,10 +447,10 @@ local function slider(parent, text, min, max, get, set, fmt)
 	return render
 end
 
-local function button(parent, text, onClick)
+local function button(parent, text, onClick, btnText)
 	local r = row(parent, 34)
 	label(r, text, 13, "text", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -90, 1, 0) })
-	local b = new("TextButton", { Text = "RESET", TextSize = 11, Font = Enum.Font.GothamBold, Size = UDim2.fromOffset(64, 24), Position = UDim2.new(1, -72, 0.5, -12), BorderSizePixel = 0 }, r)
+	local b = new("TextButton", { Text = btnText or "RESET", TextSize = 11, Font = Enum.Font.GothamBold, Size = UDim2.fromOffset(64, 24), Position = UDim2.new(1, -72, 0.5, -12), BorderSizePixel = 0 }, r)
 	corner(b, 6)
 	b.BackgroundColor3 = Color3.fromRGB(70, 70, 78)
 	skin(b, "TextColor3", "text")
@@ -422,8 +470,8 @@ local pickerList = new("ScrollingFrame", { Position = UDim2.fromOffset(10, 40), 
 new("UIListLayout", { Padding = UDim.new(0, 4) }, pickerList)
 pickerClose.Activated:Connect(function() picker.Visible = false end)
 
-local function openPicker(combo, slot, onPicked)
-	pickerTitle.Text = ("Combo %d - Slot %d"):format(combo, slot)
+local function openPicker(title, onChoose, onPicked)
+	pickerTitle.Text = title
 	for _, c in ipairs(pickerList:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
 	local function entry(text, value)
 		local b = new("TextButton", { Text = text, TextSize = 13, Font = Enum.Font.GothamMedium, Size = UDim2.new(1, -6, 0, 30), BorderSizePixel = 0, ZIndex = 22 }, pickerList)
@@ -431,7 +479,7 @@ local function openPicker(combo, slot, onPicked)
 		skin(b, "BackgroundColor3", "panel")
 		skin(b, "TextColor3", "text")
 		b.Activated:Connect(function()
-			cfg.combos[combo][slot] = value
+			onChoose(value)
 			picker.Visible = false
 			onPicked()
 			saveCfg()
@@ -478,7 +526,10 @@ for s = 1, CONFIG.SlotCount do
 	b.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
 	skin(b, "TextColor3", "text")
 	slotButtons[s] = b
-	b.Activated:Connect(function() openPicker(currentCombo, s, refreshSlots) end)
+	b.Activated:Connect(function()
+		local c = currentCombo
+		openPicker(("Combo %d - Slot %d"):format(c, s), function(v) cfg.combos[c][s] = v end, refreshSlots)
+	end)
 end
 local note = label(comboPanel, "Tip: type the tool's exact in-game name as it appears in the picker. Tools do not need to be on your hotbar; they are equipped from your backpack.", 11, "sub", { Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 50 })
 
@@ -506,6 +557,46 @@ for i = 1, CONFIG.ComboCount do
 		if cfg.reposition then return end
 		runCombo(i, function(active) t.BackgroundTransparency = active and 0.1 or 0.35 end)
 	end)
+end
+
+-- RPG rapid-fire: while on, equips (if needed) and activates the selected tool every Heartbeat, with no wait.
+local rapidConn, rapidBtn
+local rapidStatus
+local function setRapid(on)
+	if rapidConn then rapidConn:Disconnect() rapidConn = nil end
+	if on then
+		rapidConn = RunService.Heartbeat:Connect(function()
+			if running or #rapidList == 0 then return end
+			local hum, ch = aliveHumanoid()
+			if not hum then return end
+			local tool = findRapidTool()
+			if not tool then return end
+			if tool.Parent ~= ch then hum:EquipTool(tool) end
+			if tool.Parent == ch then tool:Activate() end
+		end)
+	end
+	rapidBtn.Text = on and "RPG: ON" or "RPG"
+	rapidBtn.BackgroundTransparency = on and 0.1 or 0.35
+	if rapidStatus then rapidStatus.Text = on and "Rapid fire is ON." or "Rapid fire is off." end
+end
+
+do
+	local i = CONFIG.ComboCount + 1
+	rapidBtn = new("TextButton", {
+		Text = "RPG", TextSize = 13, Font = Enum.Font.GothamBold, AnchorPoint = Vector2.new(0.5, 1),
+		Position = posFrom(cfg.triggerPos[i], UDim2.new(0.5, 0, 1, -76)),
+		BackgroundTransparency = 0.35, BorderSizePixel = 0, AutoButtonColor = false, ZIndex = 5,
+	}, gui)
+	corner(rapidBtn, 20)
+	skin(rapidBtn, "BackgroundColor3", "bg")
+	skin(rapidBtn, "TextColor3", "text")
+	triggers[i] = rapidBtn
+	makeDraggable(rapidBtn, rapidBtn, function() return cfg.reposition end, function() cfg.triggerPos[i] = posTo(rapidBtn.Position) saveCfg() end)
+	rapidBtn.Activated:Connect(function()
+		if cfg.reposition then return end
+		setRapid(rapidConn == nil)
+	end)
+	gui.Destroying:Connect(function() if rapidConn then rapidConn:Disconnect() end end)
 end
 layoutTriggers()
 
@@ -561,23 +652,38 @@ themeBtn.Activated:Connect(function()
 end)
 
 local watermark
+local openBtn
 placed(8, function() return toggle(settings, "UI Animations", "animations") end)
 placed(9, function() return toggle(settings, "Watermark", "watermark", function(on) if watermark then watermark.Visible = on end end) end)
 placed(10, function() return toggle(settings, "Floating Triggers", "floating", layoutTriggers) end)
-header2("LAYOUT", 11)
+header2("CAMERA", 11)
+do
+	local cam = workspace.CurrentCamera
+	if not cfg.fovCustom and cam then cfg.fov = math.clamp(math.floor(cam.FieldOfView + 0.5), 70, 120) end
+	cfg.fov = math.clamp(tonumber(cfg.fov) or 70, 70, 120)
+end
 placed(12, function()
+	return slider(settings, "Field of View", 70, 120,
+		function() return cfg.fov end,
+		function(v) cfg.fov = math.floor(v + 0.5) cfg.fovCustom = true end,
+		function(v) return ("%d°"):format(math.floor(v + 0.5)) end)
+end)
+header2("LAYOUT", 13)
+placed(14, function()
 	button(settings, "Reset UI Position", function()
-		cfg.windowPos = nil
+		cfg.windowPos, cfg.openPos = nil, nil
+		openBtn.Position = UDim2.new(0.5, 0, 0, 56)
 		window.Position = UDim2.fromScale(0.5, 0.45)
 		cfg.triggerPos = {}
 		for i, t in ipairs(triggers) do t.Position = UDim2.new(0.5, (i - 1.5) * 120, 1, -24) end
 		saveCfg()
 	end)
 end)
-placed(13, function()
+placed(15, function()
 	button(settings, "Reset UI Settings", function()
 		cfg.triggerW, cfg.triggerH, cfg.transparency, cfg.scale = DEFAULTS.triggerW, DEFAULTS.triggerH, DEFAULTS.transparency, DEFAULTS.scale
 		cfg.animations, cfg.watermark, cfg.floating, cfg.reposition, cfg.theme = true, true, true, false, "Midnight"
+		cfg.fovCustom = false
 		uiScale.Scale = cfg.scale
 		applyTransparency()
 		applyTheme()
@@ -590,6 +696,32 @@ placed(13, function()
 	end)
 end)
 
+---------------------------------------------------------------- fov apply
+local fovConn = RunService.RenderStepped:Connect(function()
+	if not cfg.fovCustom then return end
+	local cam = workspace.CurrentCamera
+	if cam and cam.FieldOfView ~= cfg.fov then cam.FieldOfView = cfg.fov end
+end)
+gui.Destroying:Connect(function() fovConn:Disconnect() end)
+
+---------------------------------------------------------------- rpg tab
+local rpgPanel = addTab("RPG")
+local rpgRow = row(rpgPanel, 62, 1)
+label(rpgRow, "Rapid-fire tool names contain:", 12, "text", { Position = UDim2.fromOffset(10, 2), Size = UDim2.new(1, -20, 0, 20) })
+local rpgBox = new("TextBox", { Text = cfg.rapidWords, PlaceholderText = "rpg, rocket", ClearTextOnFocus = false, TextSize = 12, Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 26), BorderSizePixel = 0 }, rpgRow)
+corner(rpgBox, 6)
+rpgBox.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+skin(rpgBox, "TextColor3", "accent")
+skin(rpgBox, "PlaceholderColor3", "sub")
+new("UIPadding", { PaddingLeft = UDim.new(0, 8) }, rpgBox)
+rpgBox.FocusLost:Connect(function()
+	cfg.rapidWords = rpgBox.Text
+	parseRapidWords()
+	saveCfg()
+end)
+rapidStatus = label(rpgPanel, "Rapid fire is off.", 12, "sub", { Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 2 })
+label(rpgPanel, "Tap the floating RPG button to start and stop. It works with every tool whose name contains one of the words above (separate words with commas). While on, the tool is equipped and fired every frame with no wait. In a combo, matching tools also run with no wait. The server may still enforce its own cooldown.", 11, "sub", { Size = UDim2.new(1, 0, 0, 80), LayoutOrder = 3 })
+
 ---------------------------------------------------------------- credits tab
 local credits = addTab("Credits")
 label(credits, CONFIG.Title .. "\nTool-combo macro menu.\nEdit this text to credit yourself.", 13, "text", { Size = UDim2.new(1, 0, 0, 70) })
@@ -597,7 +729,7 @@ label(credits, CONFIG.Title .. "\nTool-combo macro menu.\nEdit this text to cred
 ---------------------------------------------------------------- watermark, open/minimise
 watermark = label(gui, CONFIG.Title, 11, "sub", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -4), Size = UDim2.fromOffset(120, 14), TextXAlignment = Enum.TextXAlignment.Right, Visible = cfg.watermark })
 
-local openBtn = new("TextButton", { Text = "OPEN " .. CONFIG.Title:upper(), TextSize = 12, Font = Enum.Font.GothamBold, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 56), Size = UDim2.fromOffset(150, 30), BorderSizePixel = 0, Visible = false }, gui)
+openBtn = new("TextButton", { Text = "OPEN " .. CONFIG.Title:upper(), TextSize = 12, Font = Enum.Font.GothamBold, AnchorPoint = Vector2.new(0.5, 0), Position = posFrom(cfg.openPos, UDim2.new(0.5, 0, 0, 56)), Size = UDim2.fromOffset(150, 30), BorderSizePixel = 0, Visible = false }, gui)
 corner(openBtn, 15)
 skin(openBtn, "BackgroundColor3", "bg")
 skin(openBtn, "TextColor3", "text")
@@ -619,10 +751,24 @@ local function setOpen(open)
 	end
 end
 minBtn.Activated:Connect(function() setOpen(false) end)
-openBtn.Activated:Connect(function() setOpen(true) end)
+-- drag the OPEN button anywhere; a tap (no movement) still opens the menu
+local pressPos
+openBtn.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then pressPos = openBtn.Position end
+end)
+makeDraggable(openBtn, openBtn, nil, function() cfg.openPos = posTo(openBtn.Position) saveCfg() end)
+openBtn.Activated:Connect(function()
+	if pressPos then
+		local dx = math.abs(openBtn.Position.X.Offset - pressPos.X.Offset)
+		local dy = math.abs(openBtn.Position.Y.Offset - pressPos.Y.Offset)
+		if dx > 6 or dy > 6 then return end
+	end
+	setOpen(true)
+end)
 
 ---------------------------------------------------------------- start
 refreshSlots()
 showTab("Combo")
 -- the video opens with the menu minimised and only the open button visible
 setOpen(false)
+
