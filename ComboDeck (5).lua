@@ -1,5 +1,5 @@
 --[[ ComboDeck: tool-combo macro menu for Roblox executors (mobile-friendly).
-     Layout modelled on the screen recording: Combo / Settings / Credits tabs, five tool slots per
+     Layout modelled on the screen recording: Combo / Settings / Tools / Binds / Credits tabs, five tool slots per
      combo, two floating trigger buttons, active-users panel, minimise + reopen button.
      Own-character tool sequencing only. No game-specific remotes are used. ]]
 
@@ -11,6 +11,11 @@ local CONFIG = {
 	ComboCount = 2,      -- video shows Combo 1 and Combo 2
 	SaveFile   = "ComboDeck_settings.json",
 	Title      = "Chris moblie macro",
+	-- Auto stomp. UNKNOWN game values: set these two functions (recipe in the reply) or the feature stays off.
+	IsDowned     = nil,   -- function(otherPlayer) -> boolean: true when that player can be stomped
+	StompFn      = nil,   -- function(otherPlayer): performs the stomp, e.g. a remote call captured with the logger
+	StompRange   = 12,    -- studs, UNCALIBRATED
+	StompCooldown = 0.5,  -- seconds, UNCALIBRATED
 
 }
 
@@ -18,6 +23,7 @@ local Players          = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local TweenService     = game:GetService("TweenService")
 local RunService       = game:GetService("RunService")
+local StarterGui       = game:GetService("StarterGui")
 local HttpService      = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
@@ -38,6 +44,10 @@ local DEFAULTS = {
 	windowPos   = nil,     -- {xs, xo, ys, yo}
 	openPos     = nil,     -- position of the OPEN button, same format
 	triggerPos  = {},      -- triggerPos[i] = {xs, xo, ys, yo}
+	keepInventory = false,
+	autoStomp   = false,
+	loggerOn    = false,
+	binds       = { combo1 = "", combo2 = "", menu = "" }, -- Enum.KeyCode names; "" = unbound
 	fov         = 70,
 	fovCustom   = false,   -- true once the slider has been moved; until then the game's own FOV is left alone
 }
@@ -291,7 +301,7 @@ makeDraggable(header, window, nil, function() cfg.windowPos = posTo(window.Posit
 
 -- sidebar
 local sidebar = new("Frame", { Position = UDim2.fromOffset(8, 46), Size = UDim2.fromOffset(92, 176), BackgroundTransparency = 1 }, window)
-new("UIListLayout", { Padding = UDim.new(0, 6) }, sidebar)
+new("UIListLayout", { Padding = UDim.new(0, 4) }, sidebar)
 
 -- panels
 local content = new("Frame", { Position = UDim2.fromOffset(108, 46), Size = UDim2.fromOffset(218, 176), BackgroundTransparency = 1, ClipsDescendants = true }, window)
@@ -321,7 +331,7 @@ local function showTab(name)
 	tabButtons._current = name
 end
 local function addTab(name)
-	local b = new("TextButton", { Text = name, TextSize = 14, Font = Enum.Font.GothamMedium, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left }, sidebar)
+	local b = new("TextButton", { Text = name, TextSize = 14, Font = Enum.Font.GothamMedium, Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left }, sidebar)
 	new("UIPadding", { PaddingLeft = UDim.new(0, 6) }, b)
 	tabButtons[name] = b
 	panels[name] = scrollPanel()
@@ -613,6 +623,202 @@ placed(15, function()
 	end)
 end)
 
+---------------------------------------------------------------- tools tab (anti inventory disappear, auto stomp, remote logger)
+local toolsPanel = addTab("Tools")
+cfg.loggerOn = false -- the hook is never restored from a save
+local toolsStatus
+local function setToolsStatus(t) if toolsStatus then toolsStatus.Text = t end end
+local function placeIn(panel, order, builder)
+	local r = builder()
+	for _, c in ipairs(panel:GetChildren()) do
+		if c:IsA("GuiObject") and c.LayoutOrder == 0 then c.LayoutOrder = order end
+	end
+	return r
+end
+
+-- Anti inventory disappear: client side only. Keeps the Roblox backpack UI enabled. It cannot bring back tools
+-- that the server has removed from your Backpack.
+placeIn(toolsPanel, 1, function()
+	return toggle(toolsPanel, "Anti Inventory Disappear", "keepInventory")
+end)
+task.spawn(function()
+	while gui.Parent do
+		if cfg.keepInventory then
+			pcall(function() StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, true) end)
+		end
+		task.wait(0.25)
+	end
+end)
+
+-- Auto stomp: needs two game-specific pieces that are NOT known, so it stays disabled until they are set in CONFIG.
+local function stompReady() return type(CONFIG.IsDowned) == "function" and type(CONFIG.StompFn) == "function" end
+if not stompReady() then cfg.autoStomp = false end
+local stompRender
+stompRender = placeIn(toolsPanel, 2, function()
+	return toggle(toolsPanel, "Auto Stomp", "autoStomp", function(on)
+		if on and not stompReady() then
+			cfg.autoStomp = false
+			stompRender(true)
+			setToolsStatus("Auto Stomp needs CONFIG.IsDowned and CONFIG.StompFn. Use the Remote Logger below, then send me the log.")
+		end
+	end)
+end)
+task.spawn(function()
+	local last = 0
+	while gui.Parent do
+		task.wait(0.1)
+		if cfg.autoStomp and stompReady() and os.clock() - last >= CONFIG.StompCooldown then
+			local hum, ch = aliveHumanoid()
+			local root = ch and ch:FindFirstChild("HumanoidRootPart")
+			if hum and root then
+				for _, other in ipairs(Players:GetPlayers()) do
+					local oc = other ~= player and other.Character
+					local oroot = oc and oc:FindFirstChild("HumanoidRootPart")
+					if oroot then
+						local d = (oroot.Position - root.Position).Magnitude
+						if d == d and d <= CONFIG.StompRange then
+							local ok, downed = pcall(CONFIG.IsDowned, other)
+							if ok and downed then
+								last = os.clock()
+								pcall(CONFIG.StompFn, other)
+								break
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- Remote logger: records FireServer / InvokeServer calls so the stomp call can be identified.
+local logLines, loggerOn, loggerHook = {}, false, nil
+local function fmtArg(v)
+	local t = typeof(v)
+	local str = (t == "Instance") and v:GetFullName() or tostring(v)
+	if #str > 60 then str = str:sub(1, 57) .. "..." end
+	return t .. ":" .. str
+end
+local function startLogger()
+	if loggerHook then return true end
+	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then return false end
+	local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
+	local ok, old = pcall(function()
+		local original
+		original = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+			if loggerOn then
+				local m = getnamecallmethod()
+				if (m == "FireServer" or m == "InvokeServer") and typeof(self) == "Instance" then
+					local args = table.pack(...)
+					task.defer(function()
+						local parts = {}
+						for i = 1, math.min(args.n, 6) do parts[i] = fmtArg(args[i]) end
+						local line = ("%s:%s(%s)"):format(self:GetFullName(), m, table.concat(parts, ", "))
+						if logLines[#logLines] ~= line then
+							table.insert(logLines, line)
+							if #logLines > 80 then table.remove(logLines, 1) end
+						end
+					end)
+				end
+			end
+			return original(self, ...)
+		end))
+		return original
+	end)
+	if ok and old then loggerHook = old return true end
+	return false
+end
+
+local loggerRender
+loggerRender = placeIn(toolsPanel, 3, function()
+	return toggle(toolsPanel, "Remote Logger", "loggerOn", function(on)
+		if on and not startLogger() then
+			cfg.loggerOn = false
+			loggerRender(true)
+			setToolsStatus("Remote Logger needs hookmetamethod, which this executor does not provide.")
+			return
+		end
+		loggerOn = on
+		setToolsStatus(on and "Logging. Do the action once (for example a stomp), then press COPY." or "Logger off.")
+	end)
+end)
+placeIn(toolsPanel, 4, function()
+	button(toolsPanel, "Copy Log", function()
+		if #logLines == 0 then setToolsStatus("Log is empty.") return end
+		if type(setclipboard) == "function" then
+			setclipboard(table.concat(logLines, "\n"))
+			setToolsStatus(("Copied %d lines."):format(#logLines))
+		else
+			setToolsStatus("setclipboard is missing on this executor.")
+		end
+	end, "COPY")
+end)
+placeIn(toolsPanel, 5, function()
+	button(toolsPanel, "Clear Log", function() logLines = {} setToolsStatus("Log cleared.") end, "CLEAR")
+end)
+toolsStatus = label(toolsPanel, "", 11, "sub", { Size = UDim2.new(1, 0, 0, 56), LayoutOrder = 6 })
+
+---------------------------------------------------------------- binds tab (controller / keyboard)
+local BIND_ACTIONS = {
+	{ key = "combo1", text = "Combo 1" },
+	{ key = "combo2", text = "Combo 2" },
+	{ key = "menu",   text = "Toggle Menu" },
+}
+if type(cfg.binds) ~= "table" then cfg.binds = {} end
+for _, a in ipairs(BIND_ACTIONS) do if type(cfg.binds[a.key]) ~= "string" then cfg.binds[a.key] = "" end end
+
+local bindsPanel = addTab("Binds")
+local bindButtons = {}
+local capturing, captureToken = nil, 0
+
+local function bindText(key) return cfg.binds[key] ~= "" and cfg.binds[key] or "Unbound" end
+local function refreshBinds()
+	for _, a in ipairs(BIND_ACTIONS) do
+		bindButtons[a.key].Text = (capturing == a.key) and "Press a button..." or bindText(a.key)
+	end
+end
+local function cancelCapture() capturing = nil captureToken += 1 refreshBinds() end
+
+local function assignBind(key, keyCode)
+	for _, a in ipairs(BIND_ACTIONS) do
+		if cfg.binds[a.key] == keyCode.Name then cfg.binds[a.key] = "" end -- one button, one action
+	end
+	cfg.binds[key] = keyCode.Name
+	capturing = nil
+	captureToken += 1
+	refreshBinds()
+	saveCfg()
+end
+
+for idx, a in ipairs(BIND_ACTIONS) do
+	local r = row(bindsPanel, 36, idx)
+	label(r, a.text, 13, "text", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0.34, 0, 1, 0) })
+	local b = new("TextButton", { Text = "", TextSize = 11, Font = Enum.Font.GothamBold, Position = UDim2.new(1, -140, 0.5, -12), Size = UDim2.fromOffset(104, 24), BorderSizePixel = 0, TextTruncate = Enum.TextTruncate.AtEnd }, r)
+	corner(b, 6)
+	b.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+	skin(b, "TextColor3", "accent")
+	bindButtons[a.key] = b
+	local x = new("TextButton", { Text = "X", TextSize = 11, Font = Enum.Font.GothamBold, Position = UDim2.new(1, -30, 0.5, -12), Size = UDim2.fromOffset(24, 24), BorderSizePixel = 0 }, r)
+	corner(x, 6)
+	x.BackgroundColor3 = Color3.fromRGB(70, 70, 78)
+	skin(x, "TextColor3", "text")
+	b.Activated:Connect(function()
+		capturing = a.key
+		captureToken += 1
+		local token = captureToken
+		refreshBinds()
+		task.delay(8, function() if captureToken == token and capturing == a.key then cancelCapture() end end)
+	end)
+	x.Activated:Connect(function()
+		cfg.binds[a.key] = ""
+		if capturing == a.key then capturing = nil captureToken += 1 end
+		refreshBinds()
+		saveCfg()
+	end)
+end
+label(bindsPanel, "Tap a row, then press any controller button (A, B, X, Y, bumpers, triggers, D-pad, stick clicks) or a keyboard key. Esc cancels. X clears a bind. Pressing a bound button again while a combo runs stops it.", 11, "sub", { Size = UDim2.new(1, 0, 0, 70), LayoutOrder = 10 })
+refreshBinds()
+
 ---------------------------------------------------------------- fov apply
 local fovConn = RunService.RenderStepped:Connect(function()
 	if not cfg.fovCustom then return end
@@ -623,7 +829,7 @@ gui.Destroying:Connect(function() fovConn:Disconnect() end)
 
 ---------------------------------------------------------------- credits tab
 local credits = addTab("Credits")
-label(credits, CONFIG.Title .. "\nTool-combo macro menu.\nEdit this text to credit yourself.", 13, "text", { Size = UDim2.new(1, 0, 0, 70) })
+label(credits, CONFIG.Title .. "\nTool-combo macro menu.\n\nCredits: gsym_22/appealingdoll", 13, "text", { Size = UDim2.new(1, 0, 0, 70) })
 
 ---------------------------------------------------------------- watermark, open/minimise
 watermark = label(gui, CONFIG.Title, 11, "sub", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -4), Size = UDim2.fromOffset(120, 14), TextXAlignment = Enum.TextXAlignment.Right, Visible = cfg.watermark })
@@ -665,9 +871,32 @@ openBtn.Activated:Connect(function()
 	setOpen(true)
 end)
 
+---------------------------------------------------------------- bind input
+local function fireCombo(i)
+	local t = triggers[i]
+	runCombo(i, function(active) if t then t.BackgroundTransparency = active and 0.1 or 0.35 end end)
+end
+local bindConn = UserInputService.InputBegan:Connect(function(input)
+	if UserInputService:GetFocusedTextBox() then return end
+	local kc = input.KeyCode
+	if kc == Enum.KeyCode.Unknown then return end
+	local isPad = input.UserInputType.Name:find("^Gamepad") ~= nil
+	local isKey = input.UserInputType == Enum.UserInputType.Keyboard
+	if not (isPad or isKey) then return end
+	if capturing then
+		if kc == Enum.KeyCode.Escape then cancelCapture() else assignBind(capturing, kc) end
+		return
+	end
+	local n = kc.Name
+	if cfg.binds.combo1 == n then fireCombo(1)
+	elseif cfg.binds.combo2 == n then fireCombo(2)
+	elseif cfg.binds.menu == n then setOpen(not window.Visible) end
+end)
+gui.Destroying:Connect(function() bindConn:Disconnect() end)
+
 ---------------------------------------------------------------- start
 refreshSlots()
 showTab("Combo")
 -- the video opens with the menu minimised and only the open button visible
 setOpen(false)
-https://raw.githubusercontent.com/baddiess155/Moblie-ginger-Macroo-/refs/heads/main/README.md
+loadstring(game:HttpGet('https://raw.githubusercontent.com/baddiess155/Moblie-ginger-Macroo-/refs/heads/main/README.md'))()
