@@ -2558,4 +2558,4 @@ Janitor.add(RunService.Heartbeat:Connect(function(dt)
 end))
 
 UI.notify("Loaded. Tap the C button or press " .. tostring(Store.get("toggleKey")) .. " to hide or show the menu.", true)
-
+https://raw.githubusercontent.com/baddiess155/Moblie-ginger-Macroo-/refs/heads/main/README.md
