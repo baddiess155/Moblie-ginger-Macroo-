@@ -8,9 +8,9 @@ local CONFIG = {
 	EquipDelay = 0.05,   -- seconds between EquipTool and Activate (your requested value)
 	StepDelay  = 0.05,   -- seconds between slots (your requested value)
 	SlotCount  = 5,      -- video shows Slot 1-5 on a scrolling list; more may exist (unknown)
-	ComboCount = 2,      -- video shows Combo 1 and Combo 2
+	ComboCount = 3,      -- video shows Combo 1 and Combo 2
 	SaveFile   = "ComboDeck_settings.json",
-	Title      = "ComboDeck",
+	Title      = "chris moblir macro",
 
 	-- Auto reload. Nothing below comes from your video except that the RPG shows an ammo counter like "0/11".
 	ReloadTool        = "RPG",            -- ASSUMPTION: tool name guessed from the HUD text; change it in the Reload tab
