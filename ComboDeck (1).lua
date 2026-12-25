@@ -1,628 +1,867 @@
---[[ ComboDeck: tool-combo macro menu for Roblox executors (mobile-friendly).
-     Layout modelled on the screen recording: Combo / Settings / Credits tabs, five tool slots per
-     combo, two floating trigger buttons, active-users panel, minimise + reopen button.
-     Own-character tool sequencing only. No game-specific remotes are used. ]]
+-- Chris Mobile Macro (combos + controller only)
 
-local CONFIG = {
-	-- Behavioural values: UNCALIBRATED, tune per game (source: my assumption, not from your video).
-	EquipDelay = 0.05,   -- seconds between EquipTool and Activate (your requested value)
-	StepDelay  = 0.05,   -- seconds between slots (your requested value)
-	SlotCount  = 5,      -- video shows Slot 1-5 on a scrolling list; more may exist (unknown)
-	ComboCount = 2,      -- video shows Combo 1 and Combo 2
-	SaveFile   = "ComboDeck_settings.json",
-	Title      = "Chris macro",
-}
-
-local Players          = game:GetService("Players")
+local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
-local TweenService     = game:GetService("TweenService")
-local HttpService      = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
-local player = Players.LocalPlayer
-if not player then return end
+local LocalPlayer = Players.LocalPlayer
+local BRAND = "CHRIS MOBILE MACRO"
+local SAVE_FILE = "ChrisMobileMacro.json"
+local COMBO_COUNT, MAX_SLOTS = 4, 5
+local FORCED_FOV = 120
+local TOGGLE_KEY = Enum.KeyCode.RightShift
 
----------------------------------------------------------------- settings
-local DEFAULTS = {
-	combos      = {},      -- combos[i][slot] = tool name or ""
-	triggerW    = 100,
-	triggerH    = 42,
-	transparency = 0.61,   -- shown as percent
-	scale       = 1,
-	animations  = true,
-	watermark   = true,
-	floating    = true,
-	reposition  = false,
-	theme       = "Midnight",
-	windowPos   = nil,     -- {xs, xo, ys, yo}
-	triggerPos  = {},      -- triggerPos[i] = {xs, xo, ys, yo}
+local C = {
+	bg = Color3.fromRGB(13, 14, 21), side = Color3.fromRGB(18, 20, 30), card = Color3.fromRGB(25, 27, 40),
+	divider = Color3.fromRGB(34, 37, 54), text = Color3.fromRGB(236, 238, 248), dim = Color3.fromRGB(148, 154, 178),
+	accent = Color3.fromRGB(124, 131, 255), accent2 = Color3.fromRGB(96, 210, 255), off = Color3.fromRGB(58, 62, 86),
 }
 
-local cfg = {}
-local function deepCopy(t)
-	if type(t) ~= "table" then return t end
-	local r = {}
-	for k, v in pairs(t) do r[k] = deepCopy(v) end
-	return r
-end
-for k, v in pairs(DEFAULTS) do cfg[k] = deepCopy(v) end
-for i = 1, CONFIG.ComboCount do
-	cfg.combos[i] = {}
-	for s = 1, CONFIG.SlotCount do cfg.combos[i][s] = "" end
+-- Single-instance guard and cleanup
+local env = (getgenv and getgenv()) or _G
+if type(env.ChrisMobileMacroCleanup) == "function" then
+	pcall(env.ChrisMobileMacroCleanup)
 end
 
-local function canFile()
-	return type(readfile) == "function" and type(writefile) == "function"
+local Janitor = { items = {} }
+function Janitor.add(item)
+	Janitor.items[#Janitor.items + 1] = item
+	return item
 end
-
-local function loadCfg()
-	if not canFile() then return end
-	local ok, raw = pcall(function()
-		if type(isfile) == "function" and not isfile(CONFIG.SaveFile) then return nil end
-		return readfile(CONFIG.SaveFile)
-	end)
-	if not ok or type(raw) ~= "string" then return end
-	local ok2, data = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not ok2 or type(data) ~= "table" then return end
-	for k, v in pairs(data) do
-		if k ~= "combos" and DEFAULTS[k] ~= nil and type(v) == type(DEFAULTS[k]) then cfg[k] = v end
-	end
-	if type(data.combos) == "table" then
-		for i = 1, CONFIG.ComboCount do
-			local row = data.combos[i]
-			if type(row) == "table" then
-				for s = 1, CONFIG.SlotCount do
-					if type(row[s]) == "string" then cfg.combos[i][s] = row[s] end
-				end
-			end
+function Janitor.clean()
+	for i = #Janitor.items, 1, -1 do
+		local item = Janitor.items[i]
+		local kind = typeof(item)
+		if kind == "RBXScriptConnection" then
+			pcall(function() item:Disconnect() end)
+		elseif kind == "Instance" then
+			pcall(function() item:Destroy() end)
+		elseif kind == "function" then
+			pcall(item)
 		end
 	end
-	cfg.scale = math.clamp(tonumber(cfg.scale) or 1, 0.6, 1.4)
-	cfg.transparency = math.clamp(tonumber(cfg.transparency) or 0.61, 0, 0.9)
-	cfg.triggerW = math.clamp(tonumber(cfg.triggerW) or 100, 60, 180)
-	cfg.triggerH = math.clamp(tonumber(cfg.triggerH) or 42, 30, 80)
+	table.clear(Janitor.items)
 end
-
-local saveQueued = false
-local function saveCfg()
-	if not canFile() or saveQueued then return end
-	saveQueued = true
-	task.delay(0.5, function()
-		saveQueued = false
-		pcall(function() writefile(CONFIG.SaveFile, HttpService:JSONEncode(cfg)) end)
-	end)
-end
-loadCfg()
-
----------------------------------------------------------------- themes
-local THEMES = {
-	Midnight = { bg = Color3.fromRGB(22, 22, 26), panel = Color3.fromRGB(38, 38, 44), accent = Color3.fromRGB(70, 200, 120), text = Color3.fromRGB(240, 240, 245), sub = Color3.fromRGB(165, 165, 175) },
-	Slate    = { bg = Color3.fromRGB(34, 38, 46), panel = Color3.fromRGB(52, 58, 68), accent = Color3.fromRGB(120, 170, 255), text = Color3.fromRGB(240, 242, 247), sub = Color3.fromRGB(170, 176, 188) },
-	Ocean    = { bg = Color3.fromRGB(12, 30, 44), panel = Color3.fromRGB(22, 52, 72), accent = Color3.fromRGB(60, 200, 220), text = Color3.fromRGB(235, 246, 250), sub = Color3.fromRGB(150, 185, 200) },
-}
-local THEME_ORDER = { "Midnight", "Slate", "Ocean" }
-if not THEMES[cfg.theme] then cfg.theme = "Midnight" end
-
-local skinned = {}
-local function skin(inst, prop, key)
-	table.insert(skinned, { inst = inst, prop = prop, key = key })
-	inst[prop] = THEMES[cfg.theme][key]
-end
-local function applyTheme()
-	for i = #skinned, 1, -1 do
-		local e = skinned[i]
-		if e.inst.Parent == nil and not e.inst:IsDescendantOf(game) then
-			table.remove(skinned, i)
-		else
-			e.inst[e.prop] = THEMES[cfg.theme][e.key]
-		end
-	end
-end
-
----------------------------------------------------------------- gui helpers
-local function guiParent()
-	local ok, h = pcall(function() return gethui and gethui() end)
-	if ok and typeof(h) == "Instance" then return h end
-	local ok2, cg = pcall(function() return game:GetService("CoreGui") end)
-	if ok2 and cg then
-		local t = Instance.new("Folder")
-		if pcall(function() t.Parent = cg end) then t:Destroy() return cg end
-	end
-	return player:WaitForChild("PlayerGui")
-end
-
-pcall(function()
-	local p = guiParent()
-	local old = p:FindFirstChild("ComboDeckGui")
-	if old then old:Destroy() end
-end)
-
-local gui = Instance.new("ScreenGui")
-gui.Name = "ComboDeckGui"
-gui.ResetOnSpawn = false
-gui.IgnoreGuiInset = true
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-gui.DisplayOrder = 999
-gui.Parent = guiParent()
 
 local function new(class, props, parent)
-	local i = Instance.new(class)
-	for k, v in pairs(props) do i[k] = v end
-	if parent then i.Parent = parent end
-	return i
+	local inst = Instance.new(class)
+	for k, v in pairs(props) do inst[k] = v end
+	if parent then inst.Parent = parent end
+	return inst
 end
-local function corner(inst, r) new("UICorner", { CornerRadius = UDim.new(0, r or 8) }, inst) end
 
-local function label(parent, text, size, key, props)
-	local l = new("TextLabel", {
-		BackgroundTransparency = 1, Text = text, TextSize = size or 14, Font = Enum.Font.GothamMedium,
-		TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true,
+local function corner(inst, radius)
+	new("UICorner", { CornerRadius = UDim.new(0, radius or 8) }, inst)
+end
+
+local function label(parent, text, props)
+	props = props or {}
+	return new("TextLabel", {
+		BackgroundTransparency = 1, Text = text, Font = props.font or Enum.Font.GothamMedium,
+		TextSize = props.size or 14, TextXAlignment = props.align or Enum.TextXAlignment.Left,
+		TextWrapped = props.wrap or false, Size = props.sizeUdim or UDim2.new(1, 0, 0, 0),
+		Position = props.position or UDim2.new(), AutomaticSize = props.auto,
+		TextColor3 = props.color or C.text,
 	}, parent)
-	for k, v in pairs(props or {}) do l[k] = v end
-	skin(l, "TextColor3", key or "text")
-	return l
 end
 
-local function posFrom(t, fallback)
-	if type(t) == "table" and #t == 4 then return UDim2.new(t[1], t[2], t[3], t[4]) end
-	return fallback
-end
-local function posTo(u) return { u.X.Scale, u.X.Offset, u.Y.Scale, u.Y.Offset } end
+-- Controller buttons
+local BUTTONS = {
+	{ label = "None", code = "None" },
+	{ label = "D-Pad Left", code = "DPadLeft" },
+	{ label = "D-Pad Up", code = "DPadUp" },
+	{ label = "D-Pad Right", code = "DPadRight" },
+	{ label = "D-Pad Down", code = "DPadDown" },
+	{ label = "Button A", code = "ButtonA" },
+	{ label = "Button B", code = "ButtonB" },
+	{ label = "Button X", code = "ButtonX" },
+	{ label = "Button Y", code = "ButtonY" },
+	{ label = "L1", code = "ButtonL1" },
+	{ label = "R1", code = "ButtonR1" },
+	{ label = "L2", code = "ButtonL2" },
+	{ label = "R2", code = "ButtonR2" },
+	{ label = "L3", code = "ButtonL3" },
+	{ label = "R3", code = "ButtonR3" },
+}
+local BUTTON_LABELS = {}
+for _, b in ipairs(BUTTONS) do BUTTON_LABELS[#BUTTON_LABELS + 1] = b.label end
 
-local function makeDraggable(handle, target, canDrag, onDone)
-	local dragging, startInput, startPos, startMouse = false, nil, nil, nil
-	handle.InputBegan:Connect(function(input)
-		if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-		if canDrag and not canDrag() then return end
-		dragging, startInput, startPos, startMouse = true, input, target.Position, input.Position
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if not dragging then return end
-		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input ~= startInput then return end
-		local d = input.Position - startMouse
-		target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-	end)
-	UserInputService.InputEnded:Connect(function(input)
-		if dragging and (input == startInput or input.UserInputType == Enum.UserInputType.MouseButton1) then
-			dragging = false
-			if onDone then onDone() end
-		end
-	end)
-end
-
----------------------------------------------------------------- combo engine
-local running = false
-local cancel = false
-
-local function findTool(name)
-	if name == "" then return nil end
-	local want = name:lower()
-	local containers = { player.Character, player:FindFirstChildOfClass("Backpack") }
-	for _, c in ipairs(containers) do
-		if c then
-			for _, ch in ipairs(c:GetChildren()) do
-				if ch:IsA("Tool") and ch.Name:lower() == want then return ch end
-			end
-		end
+local function buttonLabel(code)
+	for _, b in ipairs(BUTTONS) do
+		if b.code == code then return b.label end
 	end
 	return nil
 end
+local function buttonCode(lbl)
+	for _, b in ipairs(BUTTONS) do
+		if b.label == lbl then return b.code end
+	end
+	return "None"
+end
 
-local function listTools()
-	local seen, out = {}, {}
-	for _, c in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
-		if c then
-			for _, ch in ipairs(c:GetChildren()) do
-				if ch:IsA("Tool") and not seen[ch.Name] then
-					seen[ch.Name] = true
-					table.insert(out, ch.Name)
+-- Store: combo settings only. Saved when writefile exists.
+local DEFAULTS = {
+	comboHotbarKey = "5", actionDelayMs = 10, reequipPrevious = false,
+	combo1Enabled = true, combo2Enabled = true, combo3Enabled = true, combo4Enabled = true,
+	winPosX = -1, winPosY = -1, btnPosX = -1, btnPosY = -1,
+}
+
+local Store = { values = {}, subs = {}, combos = {}, pending = false }
+for k, v in pairs(DEFAULTS) do Store.values[k] = v end
+
+do
+	local buttons = { "DPadLeft", "DPadUp", "DPadRight", "None" }
+	for i = 1, COMBO_COUNT do
+		local count = (i == 1) and 5 or 3
+		local slots, waits = {}, {}
+		for j = 1, count do slots[j] = ""; waits[j] = 0 end
+		Store.combos[i] = { button = buttons[i], endClick = true, slots = slots, waits = waits }
+	end
+end
+
+function Store.get(key) return Store.values[key] end
+
+function Store.sub(key, fn)
+	local list = Store.subs[key]
+	if not list then list = {}; Store.subs[key] = list end
+	list[#list + 1] = fn
+	return function()
+		local i = table.find(list, fn)
+		if i then table.remove(list, i) end
+	end
+end
+
+function Store.set(key, value)
+	if Store.values[key] == value then return end
+	Store.values[key] = value
+	local list = Store.subs[key]
+	if list then
+		for _, fn in ipairs(table.clone(list)) do pcall(fn, value) end
+	end
+	Store.queueSave()
+end
+
+function Store.queueSave()
+	if Store.pending then return end
+	Store.pending = true
+	task.delay(1, function()
+		Store.pending = false
+		Store.save()
+	end)
+end
+
+function Store.save()
+	if not writefile then return false end
+	return (pcall(function()
+		writefile(SAVE_FILE, HttpService:JSONEncode({ values = Store.values, combos = Store.combos }))
+	end))
+end
+
+function Store.readFile()
+	if not (isfile and readfile) then return nil end
+	local ok, data = pcall(function()
+		if isfile(SAVE_FILE) then return HttpService:JSONDecode(readfile(SAVE_FILE)) end
+	end)
+	if ok and type(data) == "table" then return data end
+	return nil
+end
+
+function Store.applyData(data, fire)
+	if type(data.values) == "table" then
+		for key, default in pairs(DEFAULTS) do
+			local v = data.values[key]
+			if type(v) == type(default) then
+				local fine = true
+				if type(v) == "number" then fine = (v == v and math.abs(v) < 1e9) end
+				if fine then
+					if fire then Store.set(key, v) else Store.values[key] = v end
 				end
 			end
 		end
 	end
-	table.sort(out)
-	return out
-end
-
-local function aliveHumanoid()
-	local ch = player.Character
-	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-	if hum and hum.Health > 0 then return hum, ch end
-	return nil
-end
-
-local function runCombo(index, onState)
-	if running then cancel = true return end -- tapping again while running stops the combo
-	running, cancel = true, false
-	if onState then onState(true) end
-	task.spawn(function()
-		pcall(function()
-			for s = 1, CONFIG.SlotCount do
-				if cancel then break end
-				local name = cfg.combos[index][s]
-				if name ~= "" then
-					local hum, ch = aliveHumanoid()
-					if not hum then break end
-					local tool = findTool(name)
-					if tool then
-						if tool.Parent ~= ch then hum:EquipTool(tool) task.wait(CONFIG.EquipDelay) end
-						if tool.Parent == ch then tool:Activate() end
-						task.wait(CONFIG.StepDelay)
+	if type(data.combos) == "table" then
+		for i = 1, COMBO_COUNT do
+			local c, combo = data.combos[i], Store.combos[i]
+			if type(c) == "table" then
+				if type(c.button) == "string" and buttonLabel(c.button) then combo.button = c.button end
+				if type(c.endClick) == "boolean" then combo.endClick = c.endClick end
+				if type(c.slots) == "table" then
+					local slots, waits = {}, {}
+					for j = 1, math.min(#c.slots, MAX_SLOTS) do
+						slots[j] = type(c.slots[j]) == "string" and c.slots[j] or ""
+						local w = type(c.waits) == "table" and c.waits[j] or nil
+						waits[j] = (type(w) == "number" and w == w and w >= 0 and w <= 2) and w or 0
 					end
+					if #slots >= 1 then combo.slots, combo.waits = slots, waits end
 				end
 			end
-		end)
-		running, cancel = false, false
-		if onState then onState(false) end
-	end)
-end
-
----------------------------------------------------------------- window
-local window = new("Frame", {
-	Name = "Window", Size = UDim2.fromOffset(440, 230), AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = posFrom(cfg.windowPos, UDim2.fromScale(0.5, 0.45)), BorderSizePixel = 0, Active = true,
-}, gui)
-corner(window, 14)
-skin(window, "BackgroundColor3", "bg")
-local uiScale = new("UIScale", { Scale = cfg.scale }, window)
-
-local function applyTransparency() window.BackgroundTransparency = cfg.transparency end
-applyTransparency()
-
--- header
-local header = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1 }, window)
-local avatar = new("ImageLabel", { Size = UDim2.fromOffset(28, 28), Position = UDim2.fromOffset(10, 6), BackgroundTransparency = 1 }, header)
-corner(avatar, 14)
-task.spawn(function()
-	pcall(function()
-		avatar.Image = Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
-	end)
-end)
-label(header, "@" .. player.Name, 15, "text", { Position = UDim2.fromOffset(46, 0), Size = UDim2.new(1, -110, 1, 0), Font = Enum.Font.GothamBold })
-local minBtn = new("TextButton", { Text = "–", TextSize = 20, Font = Enum.Font.GothamBold, Size = UDim2.fromOffset(32, 26), Position = UDim2.new(1, -42, 0, 7), AutoButtonColor = true, BorderSizePixel = 0 }, header)
-corner(minBtn, 8)
-skin(minBtn, "BackgroundColor3", "panel")
-skin(minBtn, "TextColor3", "text")
-makeDraggable(header, window, nil, function() cfg.windowPos = posTo(window.Position) saveCfg() end)
-
--- sidebar
-local sidebar = new("Frame", { Position = UDim2.fromOffset(8, 46), Size = UDim2.fromOffset(92, 176), BackgroundTransparency = 1 }, window)
-new("UIListLayout", { Padding = UDim.new(0, 6) }, sidebar)
-
--- panels
-local content = new("Frame", { Position = UDim2.fromOffset(108, 46), Size = UDim2.fromOffset(218, 176), BackgroundTransparency = 1, ClipsDescendants = true }, window)
-local usersPanel = new("Frame", { Position = UDim2.fromOffset(334, 46), Size = UDim2.fromOffset(98, 176), BorderSizePixel = 0 }, window)
-corner(usersPanel, 10)
-skin(usersPanel, "BackgroundColor3", "panel")
-label(usersPanel, "ACTIVE USERS", 10, "sub", { Position = UDim2.fromOffset(8, 6), Size = UDim2.new(1, -16, 0, 14), Font = Enum.Font.GothamBold })
--- Cross-server user list needs a backend that I do not have; this shows only the local user.
-label(usersPanel, player.Name, 11, "text", { Position = UDim2.fromOffset(8, 26), Size = UDim2.new(1, -16, 0, 18) })
-
-local panels, tabButtons = {}, {}
-local function scrollPanel()
-	local sf = new("ScrollingFrame", {
-		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
-	}, content)
-	new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, sf)
-	new("UIPadding", { PaddingRight = UDim.new(0, 6) }, sf)
-	return sf
-end
-
-local function showTab(name)
-	for n, p in pairs(panels) do p.Visible = (n == name) end
-	for n, b in pairs(tabButtons) do
-		b.TextColor3 = (n == name) and THEMES[cfg.theme].accent or THEMES[cfg.theme].sub
+		end
 	end
-	tabButtons._current = name
-end
-local function addTab(name)
-	local b = new("TextButton", { Text = name, TextSize = 14, Font = Enum.Font.GothamMedium, Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, TextXAlignment = Enum.TextXAlignment.Left }, sidebar)
-	new("UIPadding", { PaddingLeft = UDim.new(0, 6) }, b)
-	tabButtons[name] = b
-	panels[name] = scrollPanel()
-	b.Activated:Connect(function() showTab(name) end)
-	return panels[name]
 end
 
----------------------------------------------------------------- reusable controls
-local function row(parent, h, order)
-	local r = new("Frame", { Size = UDim2.new(1, 0, 0, h or 36), BorderSizePixel = 0, LayoutOrder = order or 0 }, parent)
-	corner(r, 8)
-	skin(r, "BackgroundColor3", "panel")
-	return r
+do
+	local data = Store.readFile()
+	if data then Store.applyData(data, false) end
 end
 
-local function toggle(parent, text, key, onChange)
-	local r = row(parent, 34)
-	label(r, text, 13, "text", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -70, 1, 0) })
-	local sw = new("TextButton", { Text = "", Size = UDim2.fromOffset(44, 22), Position = UDim2.new(1, -54, 0.5, -11), BorderSizePixel = 0, AutoButtonColor = false }, r)
-	corner(sw, 11)
-	local knob = new("Frame", { Size = UDim2.fromOffset(18, 18), BorderSizePixel = 0, BackgroundColor3 = Color3.new(1, 1, 1) }, sw)
+-- Helpers
+local Util = {}
+function Util.finite(n)
+	return type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge
+end
+function Util.parts(player)
+	local char = player.Character
+	if not char then return nil end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not hum or not root then return nil end
+	return char, hum, root
+end
+function Util.delaySeconds()
+	return math.max(Store.get("actionDelayMs"), 0) / 1000
+end
+
+-- Combo engine
+local Macro = { busy = false }
+local HOTBAR_KEYS = {
+	Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four, Enum.KeyCode.Five,
+	Enum.KeyCode.Six, Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine,
+}
+
+function Macro.findTool(name)
+	local function search(container)
+		if not container then return nil end
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") and child.Name == name then return child end
+		end
+		return nil
+	end
+	return search(LocalPlayer:FindFirstChildOfClass("Backpack")) or search(LocalPlayer.Character)
+end
+
+function Macro.toolNames()
+	local names, seen = {}, {}
+	local function collect(container)
+		if not container then return end
+		for _, child in ipairs(container:GetChildren()) do
+			if child:IsA("Tool") and not seen[child.Name] then
+				seen[child.Name] = true
+				names[#names + 1] = child.Name
+			end
+		end
+	end
+	collect(LocalPlayer:FindFirstChildOfClass("Backpack"))
+	collect(LocalPlayer.Character)
+	table.sort(names)
+	return names
+end
+
+function Macro.tap(key)
+	VirtualInputManager:SendKeyEvent(true, key, false, game)
+	task.wait(0.03)
+	VirtualInputManager:SendKeyEvent(false, key, false, game)
+end
+
+function Macro.click()
+	local camera = workspace.CurrentCamera
+	if not camera then return end
+	local size = camera.ViewportSize
+	VirtualInputManager:SendMouseButtonEvent(size.X / 2, size.Y / 2, 0, true, game, 1)
+	task.wait(0.03)
+	VirtualInputManager:SendMouseButtonEvent(size.X / 2, size.Y / 2, 0, false, game, 1)
+end
+
+function Macro.runOne(index)
+	local combo = Store.combos[index]
+	local _, startHum = Util.parts(LocalPlayer)
+	local previousTool = startHum and startHum.Parent and startHum.Parent:FindFirstChildOfClass("Tool")
+	for slotIndex, toolName in ipairs(combo.slots) do
+		local _, hum = Util.parts(LocalPlayer)
+		if not hum or hum.Health <= 0 then return end
+		if toolName ~= "" then
+			local tool = Macro.findTool(toolName)
+			if tool then
+				hum:EquipTool(tool)
+				local slotWait = combo.waits[slotIndex]
+				task.wait((slotWait and slotWait > 0) and slotWait or Util.delaySeconds())
+				tool:Activate()
+				task.wait(Util.delaySeconds())
+			end
+		end
+	end
+	if combo.endClick then
+		local n = tonumber(Store.get("comboHotbarKey")) or 5
+		Macro.tap(HOTBAR_KEYS[math.clamp(math.floor(n), 1, 9)])
+		task.wait(Util.delaySeconds())
+		Macro.click()
+	end
+	if Store.get("reequipPrevious") and previousTool and previousTool.Parent then
+		local _, hum = Util.parts(LocalPlayer)
+		if hum and hum.Health > 0 and previousTool.Parent ~= hum.Parent then
+			hum:EquipTool(previousTool)
+		end
+	end
+end
+
+function Macro.run(index)
+	if not Store.get("combo" .. index .. "Enabled") then return end
+	if Macro.busy then return end
+	Macro.busy = true
+	task.spawn(function()
+		pcall(Macro.runOne, index)
+		Macro.busy = false
+	end)
+end
+
+-- Forced FOV (applies automatically while the script is loaded)
+local originalFov
+do
+	local camera = workspace.CurrentCamera
+	if camera then originalFov = camera.FieldOfView end
+end
+RunService:BindToRenderStep("ChrisFov", Enum.RenderPriority.Camera.Value + 2, function()
+	local camera = workspace.CurrentCamera
+	if camera then camera.FieldOfView = FORCED_FOV end
+end)
+Janitor.add(function()
+	pcall(function() RunService:UnbindFromRenderStep("ChrisFov") end)
+	local camera = workspace.CurrentCamera
+	if camera and originalFov then camera.FieldOfView = originalFov end
+end)
+
+-- UI
+local UI = {}
+
+function UI.makeDraggable(handle, target, onDone, onTap)
+	local dragging, activeInput, dragStart, startPos, moved = false, nil, nil, nil, 0
+	Janitor.add(handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, activeInput, dragStart, startPos, moved = true, input, input.Position, target.Position, 0
+		end
+	end))
+	Janitor.add(UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		local isMove = input.UserInputType == Enum.UserInputType.MouseMovement
+		if isMove or input == activeInput then
+			local d = input.Position - dragStart
+			moved = math.max(moved, d.Magnitude)
+			if moved >= 8 then
+				target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			end
+		end
+	end))
+	Janitor.add(UserInputService.InputEnded:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input == activeInput) then
+			dragging = false
+			if moved < 8 then
+				if onTap then onTap() end
+			else
+				local camera = workspace.CurrentCamera
+				local x, y = target.AbsolutePosition.X, target.AbsolutePosition.Y
+				if camera then
+					x = math.clamp(x, 0, math.max(0, camera.ViewportSize.X - target.AbsoluteSize.X))
+					y = math.clamp(y, 0, math.max(0, camera.ViewportSize.Y - target.AbsoluteSize.Y))
+				end
+				target.Position = UDim2.fromOffset(x, y)
+				if onDone then onDone(x, y) end
+			end
+		end
+	end))
+end
+
+function UI.lockScroll(locked)
+	if UI.page then UI.page.ScrollingEnabled = not locked end
+end
+
+function UI.rowBase(parent, title, desc, controlWidth)
+	local row = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0, BackgroundColor3 = C.card,
+	}, parent)
+	new("UISizeConstraint", { MinSize = Vector2.new(0, 52) }, row)
+	new("UIPadding", {
+		PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+		PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14),
+	}, row)
+	local holder = new("Frame", {
+		BackgroundTransparency = 1, Size = UDim2.new(1, -((controlWidth or 0) + 12), 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	}, row)
+	new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, holder)
+	label(holder, title or "", { font = Enum.Font.GothamBold, size = 14, wrap = true, auto = Enum.AutomaticSize.Y })
+	if desc and desc ~= "" then
+		label(holder, desc, { size = 12, wrap = true, auto = Enum.AutomaticSize.Y, color = C.dim })
+	end
+	return row
+end
+
+function UI.access(spec)
+	if spec.key then
+		local key = spec.key
+		return function() return Store.get(key) end,
+			function(v) Store.set(key, v) end,
+			function(fn) return Store.sub(key, fn) end
+	end
+	return spec.get, spec.set, function() return function() end end
+end
+
+function UI.addToggle(parent, spec)
+	local row = UI.rowBase(parent, spec.title, spec.desc, 50)
+	local get, set, sub = UI.access(spec)
+	local track = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(46, 24),
+		Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+	}, row)
+	corner(track, 12)
+	local knob = new("Frame", {
+		Size = UDim2.fromOffset(18, 18), Position = UDim2.fromOffset(3, 3),
+		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+	}, track)
 	corner(knob, 9)
-	local function render(animate)
-		local on = cfg[key]
-		local kp = on and UDim2.fromOffset(24, 2) or UDim2.fromOffset(2, 2)
-		local col = on and THEMES[cfg.theme].accent or Color3.fromRGB(80, 80, 88)
-		if animate and cfg.animations then
-			TweenService:Create(knob, TweenInfo.new(0.15), { Position = kp }):Play()
-			TweenService:Create(sw, TweenInfo.new(0.15), { BackgroundColor3 = col }):Play()
-		else
-			knob.Position, sw.BackgroundColor3 = kp, col
-		end
+	local function render(v)
+		track.BackgroundColor3 = v and C.accent or C.off
+		knob.Position = v and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3)
 	end
-	render(false)
-	sw.Activated:Connect(function()
-		cfg[key] = not cfg[key]
-		render(true)
-		if onChange then onChange(cfg[key]) end
-		saveCfg()
+	render(get() == true)
+	local off = sub(render)
+	row.Destroying:Connect(off)
+	track.Activated:Connect(function()
+		set(not get())
+		render(get() == true)
 	end)
-	return render
+	return row
 end
 
-local function slider(parent, text, min, max, get, set, fmt)
-	local r = row(parent, 44)
-	label(r, text, 13, "text", { Position = UDim2.fromOffset(10, 2), Size = UDim2.new(0.6, 0, 0, 20) })
-	local val = label(r, "", 12, "sub", { Position = UDim2.new(0.5, 0, 0, 2), Size = UDim2.new(0.5, -10, 0, 20), TextXAlignment = Enum.TextXAlignment.Right })
-	local track = new("TextButton", { Text = "", AutoButtonColor = false, Position = UDim2.new(0, 10, 0, 28), Size = UDim2.new(1, -20, 0, 6), BorderSizePixel = 0 }, r)
-	corner(track, 3)
-	track.BackgroundColor3 = Color3.fromRGB(70, 70, 78)
-	local fill = new("Frame", { Size = UDim2.fromScale(0, 1), BorderSizePixel = 0 }, track)
+function UI.addSlider(parent, spec)
+	local row = UI.rowBase(parent, spec.title, spec.desc, 200)
+	local get, set, sub = UI.access(spec)
+	local min, max, step = spec.min, spec.max, spec.step or 1
+	local holder = new("Frame", {
+		BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(190, 30),
+	}, row)
+	local valueLabel = label(holder, "", { size = 13, align = Enum.TextXAlignment.Right, sizeUdim = UDim2.new(0, 56, 1, 0), font = Enum.Font.GothamBold })
+	local bar = new("Frame", { Position = UDim2.new(0, 64, 0.5, -3), Size = UDim2.new(1, -64, 0, 6), BorderSizePixel = 0, BackgroundColor3 = C.off }, holder)
+	corner(bar, 3)
+	local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BorderSizePixel = 0, BackgroundColor3 = C.accent }, bar)
 	corner(fill, 3)
-	skin(fill, "BackgroundColor3", "accent")
-	local function render()
-		local v = get()
-		fill.Size = UDim2.fromScale(math.clamp((v - min) / (max - min), 0, 1), 1)
-		val.Text = fmt(v)
+	local knob = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0), Size = UDim2.fromOffset(16, 16),
+		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+	}, bar)
+	corner(knob, 8)
+	local function render(v)
+		v = math.clamp(tonumber(v) or min, min, max)
+		local alpha = (v - min) / (max - min)
+		fill.Size = UDim2.new(alpha, 0, 1, 0)
+		knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+		valueLabel.Text = tostring(v) .. (spec.suffix or "")
 	end
-	local dragging, startInput = false, nil
-	local function update(px)
-		local w = track.AbsoluteSize.X
-		if w <= 0 then return end
-		local a = math.clamp((px - track.AbsolutePosition.X) / w, 0, 1)
-		set(min + (max - min) * a)
-		render()
+	render(get())
+	local off = sub(render)
+	local function setFromX(x)
+		local a = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+		local v = min + a * (max - min)
+		v = math.floor(v / step + 0.5) * step
+		v = math.clamp(v, min, max)
+		set(v)
+		render(v)
 	end
-	track.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			dragging, startInput = true, i
-			update(i.Position.X)
+	local hit = new("TextButton", {
+		BackgroundTransparency = 1, Text = "", Position = UDim2.new(0, 58, 0, 0), Size = UDim2.new(1, -58, 1, 0),
+	}, holder)
+	local dragging, active = false, nil
+	hit.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, active = true, input
+			UI.lockScroll(true)
+			setFromX(input.Position.X)
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i == startInput) then update(i.Position.X) end
+	local c1 = UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input == active) then
+			setFromX(input.Position.X)
+		end
 	end)
-	UserInputService.InputEnded:Connect(function(i)
-		if dragging and (i == startInput or i.UserInputType == Enum.UserInputType.MouseButton1) then dragging = false saveCfg() end
+	local c2 = UserInputService.InputEnded:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input == active) then
+			dragging = false
+			UI.lockScroll(false)
+		end
 	end)
-	render()
-	return render
+	row.Destroying:Connect(function() off(); c1:Disconnect(); c2:Disconnect(); UI.lockScroll(false) end)
+	return row
 end
 
-local function button(parent, text, onClick)
-	local r = row(parent, 34)
-	label(r, text, 13, "text", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -90, 1, 0) })
-	local b = new("TextButton", { Text = "RESET", TextSize = 11, Font = Enum.Font.GothamBold, Size = UDim2.fromOffset(64, 24), Position = UDim2.new(1, -72, 0.5, -12), BorderSizePixel = 0 }, r)
-	corner(b, 6)
-	b.BackgroundColor3 = Color3.fromRGB(70, 70, 78)
-	skin(b, "TextColor3", "text")
-	b.Activated:Connect(onClick)
+function UI.addDropdown(parent, spec)
+	local row = UI.rowBase(parent, spec.title, spec.desc, 160)
+	local get, set, sub = UI.access(spec)
+	local button = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(152, 32),
+		Text = "", AutoButtonColor = false, BorderSizePixel = 0, BackgroundColor3 = C.divider,
+	}, row)
+	corner(button, 8)
+	local text = label(button, "", { size = 13, sizeUdim = UDim2.new(1, -30, 1, 0), position = UDim2.fromOffset(10, 0) })
+	text.TextTruncate = Enum.TextTruncate.AtEnd
+	label(button, "v", { size = 12, color = C.dim, align = Enum.TextXAlignment.Center,
+		sizeUdim = UDim2.new(0, 20, 1, 0), position = UDim2.new(1, -22, 0, 0) })
+	local function render(v) text.Text = (v == nil or v == "") and "--" or tostring(v) end
+	render(get())
+	local off = sub(render)
+	row.Destroying:Connect(off)
+	button.Activated:Connect(function()
+		local options = type(spec.options) == "function" and spec.options() or spec.options
+		UI.openDropdown(button, options, get(), function(value)
+			set(value)
+			render(get())
+		end)
+	end)
+	return row
 end
 
----------------------------------------------------------------- tool picker
-local picker = new("Frame", { Visible = false, Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, ZIndex = 20 }, window)
-corner(picker, 14)
-skin(picker, "BackgroundColor3", "bg")
-local pickerTitle = label(picker, "Select tool", 14, "text", { Position = UDim2.fromOffset(14, 8), Size = UDim2.new(1, -90, 0, 24), ZIndex = 21, Font = Enum.Font.GothamBold })
-local pickerClose = new("TextButton", { Text = "Close", TextSize = 12, Font = Enum.Font.GothamBold, Size = UDim2.fromOffset(56, 24), Position = UDim2.new(1, -66, 0, 8), BorderSizePixel = 0, ZIndex = 21 }, picker)
-corner(pickerClose, 6)
-skin(pickerClose, "BackgroundColor3", "panel")
-skin(pickerClose, "TextColor3", "text")
-local pickerList = new("ScrollingFrame", { Position = UDim2.fromOffset(10, 40), Size = UDim2.new(1, -20, 1, -50), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 21 }, picker)
-new("UIListLayout", { Padding = UDim.new(0, 4) }, pickerList)
-pickerClose.Activated:Connect(function() picker.Visible = false end)
+function UI.addButton(parent, spec)
+	local row = UI.rowBase(parent, spec.title, spec.desc, 96)
+	local button = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(88, 32),
+		Text = spec.button or "RUN", Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = true,
+		BorderSizePixel = 0, BackgroundColor3 = C.accent, TextColor3 = Color3.new(1, 1, 1),
+	}, row)
+	corner(button, 8)
+	button.Activated:Connect(function() spec.run() end)
+	return row
+end
 
-local function openPicker(combo, slot, onPicked)
-	pickerTitle.Text = ("Combo %d - Slot %d"):format(combo, slot)
-	for _, c in ipairs(pickerList:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
-	local function entry(text, value)
-		local b = new("TextButton", { Text = text, TextSize = 13, Font = Enum.Font.GothamMedium, Size = UDim2.new(1, -6, 0, 30), BorderSizePixel = 0, ZIndex = 22 }, pickerList)
+local ADDERS = {
+	toggle = UI.addToggle, slider = UI.addSlider, dropdown = UI.addDropdown, button = UI.addButton,
+	info = function(parent, spec) return UI.rowBase(parent, spec.title, spec.desc, 0) end,
+}
+function UI.add(card, spec)
+	return ADDERS[spec.type](card, spec)
+end
+
+function UI.section(page, title)
+	local wrap = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, page)
+	new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, wrap)
+	local header = new("TextButton", { BackgroundTransparency = 1, Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 28), LayoutOrder = 1 }, wrap)
+	label(header, title, { font = Enum.Font.GothamBold, size = 15, sizeUdim = UDim2.new(1, -30, 1, 0), position = UDim2.fromOffset(4, 0) })
+	local arrow = label(header, "v", { size = 13, color = C.dim, align = Enum.TextXAlignment.Right, sizeUdim = UDim2.new(0, 24, 1, 0), position = UDim2.new(1, -24, 0, 0) })
+	local card = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0,
+		ClipsDescendants = true, LayoutOrder = 2, BackgroundColor3 = C.divider,
+	}, wrap)
+	corner(card, 12)
+	new("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, card)
+	header.Activated:Connect(function()
+		card.Visible = not card.Visible
+		arrow.Text = card.Visible and "v" or ">"
+	end)
+	return card
+end
+
+function UI.clearCard(card)
+	for _, child in ipairs(card:GetChildren()) do
+		if not child:IsA("UIListLayout") and not child:IsA("UICorner") then child:Destroy() end
+	end
+end
+
+-- Dropdown popup
+function UI.buildPopup()
+	UI.blocker = new("TextButton", {
+		BackgroundTransparency = 1, Text = "", Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 50, AutoButtonColor = false,
+	}, UI.screen)
+	UI.popup = new("ScrollingFrame", {
+		Visible = false, ZIndex = 51, BorderSizePixel = 0, ScrollBarThickness = 3, BackgroundColor3 = C.side,
+		ScrollBarImageColor3 = C.accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, UI.screen)
+	corner(UI.popup, 10)
+	new("UIListLayout", { Padding = UDim.new(0, 2) }, UI.popup)
+	new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, UI.popup)
+	UI.blocker.Activated:Connect(function() UI.closeDropdown() end)
+end
+
+function UI.closeDropdown()
+	UI.blocker.Visible = false
+	UI.popup.Visible = false
+end
+
+function UI.openDropdown(anchor, options, current, onPick)
+	for _, child in ipairs(UI.popup:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+	for _, option in ipairs(options or {}) do
+		local isCurrent = option == current
+		local b = new("TextButton", {
+			Size = UDim2.new(1, 0, 0, 32), Text = tostring(option), Font = Enum.Font.GothamMedium, TextSize = 13,
+			AutoButtonColor = true, BorderSizePixel = 0, ZIndex = 52, BackgroundColor3 = C.accent,
+			BackgroundTransparency = isCurrent and 0.7 or 1, TextColor3 = isCurrent and C.accent or C.text,
+		}, UI.popup)
 		corner(b, 6)
-		skin(b, "BackgroundColor3", "panel")
-		skin(b, "TextColor3", "text")
 		b.Activated:Connect(function()
-			cfg.combos[combo][slot] = value
-			picker.Visible = false
-			onPicked()
-			saveCfg()
+			UI.closeDropdown()
+			onPick(option)
 		end)
 	end
-	entry("None (clear slot)", "")
-	for _, n in ipairs(listTools()) do entry(n, n) end
-	picker.Visible = true
+	local camera = workspace.CurrentCamera
+	local view = camera and camera.ViewportSize or Vector2.new(800, 400)
+	local width = math.max(anchor.AbsoluteSize.X, 150)
+	local height = math.min(#options * 34 + 8, 230)
+	local x = math.clamp(anchor.AbsolutePosition.X + anchor.AbsoluteSize.X - width, 4, math.max(4, view.X - width - 4))
+	local y = anchor.AbsolutePosition.Y + anchor.AbsoluteSize.Y + 4
+	if y + height > view.Y - 4 then y = math.max(4, anchor.AbsolutePosition.Y - height - 4) end
+	UI.popup.Position = UDim2.fromOffset(x, y)
+	UI.popup.Size = UDim2.fromOffset(width, height)
+	UI.blocker.Visible = true
+	UI.popup.Visible = true
 end
 
----------------------------------------------------------------- combo tab
-local comboPanel = addTab("Combo")
-local currentCombo = 1
-local comboTabs = new("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = 0 }, comboPanel)
-new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, comboTabs)
-local comboTitle = label(comboPanel, "Combo 1", 14, "text", { Size = UDim2.new(1, 0, 0, 20), LayoutOrder = 1, Font = Enum.Font.GothamBold })
-local slotButtons = {}
-local comboTabButtons = {}
-
-local function refreshSlots()
-	comboTitle.Text = "Combo " .. currentCombo
-	for s = 1, CONFIG.SlotCount do
-		local n = cfg.combos[currentCombo][s]
-		slotButtons[s].Text = (n ~= "") and n or "Tap to select tool..."
-	end
-	for i, b in ipairs(comboTabButtons) do
-		b.BackgroundColor3 = (i == currentCombo) and Color3.fromRGB(85, 85, 95) or THEMES[cfg.theme].panel
-	end
+function UI.toggleVisible()
+	UI.main.Visible = not UI.main.Visible
 end
 
-for i = 1, CONFIG.ComboCount do
-	local b = new("TextButton", { Text = "Combo " .. i, TextSize = 12, Font = Enum.Font.GothamMedium, Size = UDim2.fromOffset(70, 28), BorderSizePixel = 0 }, comboTabs)
-	corner(b, 7)
-	skin(b, "TextColor3", "text")
-	comboTabButtons[i] = b
-	b.Activated:Connect(function() currentCombo = i refreshSlots() end)
+function UI.defaultWindowPosition()
+	local view = workspace.CurrentCamera.ViewportSize
+	return UDim2.fromOffset((view.X - UI.size.X) / 2, (view.Y - UI.size.Y) / 2)
 end
 
-for s = 1, CONFIG.SlotCount do
-	local r = row(comboPanel, 40, 1 + s)
-	label(r, "Slot " .. s, 12, "text", { Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(44, 40) })
-	local b = new("TextButton", { Text = "", TextSize = 12, Font = Enum.Font.Gotham, Position = UDim2.fromOffset(58, 6), Size = UDim2.new(1, -66, 0, 28), BorderSizePixel = 0, TextTruncate = Enum.TextTruncate.AtEnd }, r)
-	corner(b, 6)
-	b.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-	skin(b, "TextColor3", "text")
-	slotButtons[s] = b
-	b.Activated:Connect(function() openPicker(currentCombo, s, refreshSlots) end)
-end
-local note = label(comboPanel, "Tip: type the tool's exact in-game name as it appears in the picker. Tools do not need to be on your hotbar; they are equipped from your backpack.", 11, "sub", { Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 50 })
+function UI.build()
+	local ok, parent = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
+	UI.parent = ok and parent or LocalPlayer:WaitForChild("PlayerGui")
+	UI.screen = Janitor.add(new("ScreenGui", {
+		Name = HttpService:GenerateGUID(false), ResetOnSpawn = false, IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999,
+	}, UI.parent))
 
----------------------------------------------------------------- triggers
-local triggers = {}
-local function layoutTriggers()
-	for i, t in ipairs(triggers) do
-		t.Size = UDim2.fromOffset(cfg.triggerW, cfg.triggerH)
-		t.Visible = cfg.floating
-	end
-end
+	local camera = workspace.CurrentCamera
+	local view = camera and camera.ViewportSize or Vector2.new(800, 400)
+	UI.size = Vector2.new(math.min(520, view.X - 24), math.min(360, view.Y - 24))
 
-for i = 1, CONFIG.ComboCount do
-	local t = new("TextButton", {
-		Text = "COMBO " .. i, TextSize = 13, Font = Enum.Font.GothamBold, AnchorPoint = Vector2.new(0.5, 1),
-		Position = posFrom(cfg.triggerPos[i], UDim2.new(0.5, (i - 1.5) * 120, 1, -24)),
-		BackgroundTransparency = 0.35, BorderSizePixel = 0, AutoButtonColor = false, ZIndex = 5,
-	}, gui)
-	corner(t, 20)
-	skin(t, "BackgroundColor3", "bg")
-	skin(t, "TextColor3", "text")
-	triggers[i] = t
-	makeDraggable(t, t, function() return cfg.reposition end, function() cfg.triggerPos[i] = posTo(t.Position) saveCfg() end)
-	t.Activated:Connect(function()
-		if cfg.reposition then return end
-		runCombo(i, function(active) t.BackgroundTransparency = active and 0.1 or 0.35 end)
+	local startPos = (Store.get("winPosX") >= 0 and Store.get("winPosY") >= 0)
+		and UDim2.fromOffset(Store.get("winPosX"), Store.get("winPosY")) or UI.defaultWindowPosition()
+	UI.main = new("Frame", {
+		Size = UDim2.fromOffset(UI.size.X, UI.size.Y), Position = startPos,
+		BorderSizePixel = 0, ClipsDescendants = true, BackgroundColor3 = C.bg,
+	}, UI.screen)
+	corner(UI.main, 18)
+	new("UIStroke", { Color = C.accent, Thickness = 1.5, Transparency = 0.55, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, UI.main)
+
+	-- Header
+	local header = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 52) }, UI.main)
+	local logo = new("Frame", { Position = UDim2.fromOffset(16, 10), Size = UDim2.fromOffset(32, 32), BorderSizePixel = 0, BackgroundColor3 = C.accent }, header)
+	corner(logo, 16)
+	new("UIGradient", { Rotation = 45, Color = ColorSequence.new(C.accent, C.accent2) }, logo)
+	label(logo, "C", { font = Enum.Font.GothamBold, size = 17, align = Enum.TextXAlignment.Center, sizeUdim = UDim2.fromScale(1, 1), color = Color3.new(1, 1, 1) })
+	label(header, BRAND, { font = Enum.Font.GothamBold, size = 16, sizeUdim = UDim2.new(0.6, 0, 0, 20), position = UDim2.fromOffset(58, 8) })
+	label(header, "Controller edition", { size = 12, color = C.dim, sizeUdim = UDim2.new(0.6, 0, 0, 16), position = UDim2.fromOffset(58, 28) })
+	local closeBtn = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(30, 30),
+		Text = "X", Font = Enum.Font.GothamBold, TextSize = 14, AutoButtonColor = true, BorderSizePixel = 0,
+		BackgroundColor3 = C.divider, TextColor3 = C.text,
+	}, header)
+	corner(closeBtn, 15)
+	closeBtn.Activated:Connect(function() UI.main.Visible = false end)
+	UI.makeDraggable(header, UI.main, function(x, y)
+		Store.set("winPosX", x)
+		Store.set("winPosY", y)
 	end)
+
+	-- Content
+	UI.page = new("ScrollingFrame", {
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 56), Size = UDim2.new(1, -24, 1, -64),
+		BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = C.accent,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	}, UI.main)
+	new("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, UI.page)
+	new("UIPadding", { PaddingBottom = UDim.new(0, 12), PaddingRight = UDim.new(0, 6) }, UI.page)
+
+	UI.buildPopup()
+
+	-- Chris button (menu toggle, draggable)
+	local btnPos = (Store.get("btnPosX") >= 0 and Store.get("btnPosY") >= 0)
+		and UDim2.fromOffset(Store.get("btnPosX"), Store.get("btnPosY")) or UDim2.fromOffset(16, 64)
+	UI.chris = new("TextButton", {
+		Size = UDim2.fromOffset(50, 50), Position = btnPos, Text = "", AutoButtonColor = false,
+		BorderSizePixel = 0, ZIndex = 20, BackgroundColor3 = C.accent,
+	}, UI.screen)
+	corner(UI.chris, 25)
+	new("UIStroke", { Color = C.accent2, Thickness = 2, Transparency = 0.15, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, UI.chris)
+	new("UIGradient", { Rotation = 45, Color = ColorSequence.new(C.accent, C.accent2) }, UI.chris)
+	local chrisText = label(UI.chris, "C", { font = Enum.Font.GothamBold, size = 24, align = Enum.TextXAlignment.Center, sizeUdim = UDim2.fromScale(1, 1), color = Color3.new(1, 1, 1) })
+	chrisText.ZIndex = 21
+	UI.makeDraggable(UI.chris, UI.chris, function(x, y)
+		Store.set("btnPosX", x)
+		Store.set("btnPosY", y)
+	end, UI.toggleVisible)
 end
-layoutTriggers()
 
----------------------------------------------------------------- settings tab
-local settings = addTab("Settings")
-local function header2(text, order) label(settings, text, 12, "sub", { Size = UDim2.new(1, 0, 0, 18), LayoutOrder = order, Font = Enum.Font.GothamBold }) end
+function UI.resetPositions()
+	Store.set("winPosX", -1); Store.set("winPosY", -1)
+	Store.set("btnPosX", -1); Store.set("btnPosY", -1)
+	UI.main.Position = UI.defaultWindowPosition()
+	UI.chris.Position = UDim2.fromOffset(16, 64)
+end
 
-header2("INTERFACE & TRIGGER CONTROLS", 1)
-local renderers = {}
-local function placed(order, builder)
-	local r = builder()
-	if r then table.insert(renderers, r) end
-	for _, c in ipairs(settings:GetChildren()) do
-		if c:IsA("GuiObject") and c.LayoutOrder == 0 then c.LayoutOrder = order end
+-- Combo pages
+local Pages = { comboCards = {} }
+
+function UI.addSlotRow(card, comboIndex, slotIndex)
+	local combo = Store.combos[comboIndex]
+	local row = UI.rowBase(card, "Slot " .. slotIndex, "Tap to select tool...", 244)
+	local dd = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(152, 32),
+		Text = "", AutoButtonColor = false, BorderSizePixel = 0, BackgroundColor3 = C.divider,
+	}, row)
+	corner(dd, 8)
+	local ddText = label(dd, "", { size = 13, sizeUdim = UDim2.new(1, -30, 1, 0), position = UDim2.fromOffset(10, 0) })
+	ddText.TextTruncate = Enum.TextTruncate.AtEnd
+	label(dd, "v", { size = 12, color = C.dim, align = Enum.TextXAlignment.Center, sizeUdim = UDim2.new(0, 20, 1, 0), position = UDim2.new(1, -22, 0, 0) })
+	local function renderTool()
+		local name = combo.slots[slotIndex]
+		ddText.Text = (name == nil or name == "") and "--" or name
 	end
-end
-
-placed(2, function() return toggle(settings, "Reposition Triggers", "reposition") end)
-placed(3, function()
-	return slider(settings, "Trigger Size", 0, 1,
-		function() return (cfg.triggerW - 60) / 120 end,
-		function(a) cfg.triggerW = math.floor(60 + 120 * a + 0.5) cfg.triggerH = math.floor(30 + 50 * a + 0.5) layoutTriggers() end,
-		function() return ("%dx%d"):format(cfg.triggerW, cfg.triggerH) end)
-end)
-header2("APPEARANCE", 4)
-placed(5, function()
-	return slider(settings, "UI Transparency", 0, 0.9,
-		function() return cfg.transparency end,
-		function(v) cfg.transparency = v applyTransparency() end,
-		function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end)
-end)
-placed(6, function()
-	return slider(settings, "UI Scale", 0.6, 1.4,
-		function() return cfg.scale end,
-		function(v) cfg.scale = v uiScale.Scale = v end,
-		function(v) return ("%d%%"):format(math.floor(v * 100 + 0.5)) end)
-end)
-
-local themeRow = row(settings, 34, 7)
-label(themeRow, "Theme", 13, "text", { Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0.5, 0, 1, 0) })
-local themeBtn = new("TextButton", { Text = cfg.theme, TextSize = 12, Font = Enum.Font.GothamBold, Size = UDim2.fromOffset(90, 24), Position = UDim2.new(1, -98, 0.5, -12), BorderSizePixel = 0 }, themeRow)
-corner(themeBtn, 6)
-themeBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-skin(themeBtn, "TextColor3", "accent")
-themeBtn.Activated:Connect(function()
-	local idx = table.find(THEME_ORDER, cfg.theme) or 1
-	cfg.theme = THEME_ORDER[idx % #THEME_ORDER + 1]
-	themeBtn.Text = cfg.theme
-	applyTheme()
-	showTab(tabButtons._current or "Combo")
-	refreshSlots()
-	saveCfg()
-end)
-
-local watermark
-placed(8, function() return toggle(settings, "UI Animations", "animations") end)
-placed(9, function() return toggle(settings, "Watermark", "watermark", function(on) if watermark then watermark.Visible = on end end) end)
-placed(10, function() return toggle(settings, "Floating Triggers", "floating", layoutTriggers) end)
-header2("LAYOUT", 11)
-placed(12, function()
-	button(settings, "Reset UI Position", function()
-		cfg.windowPos = nil
-		window.Position = UDim2.fromScale(0.5, 0.45)
-		cfg.triggerPos = {}
-		for i, t in ipairs(triggers) do t.Position = UDim2.new(0.5, (i - 1.5) * 120, 1, -24) end
-		saveCfg()
+	renderTool()
+	dd.Activated:Connect(function()
+		local options = { "--" }
+		for _, name in ipairs(Macro.toolNames()) do options[#options + 1] = name end
+		UI.openDropdown(dd, options, combo.slots[slotIndex], function(value)
+			combo.slots[slotIndex] = (value == "--") and "" or value
+			Store.queueSave()
+			renderTool()
+		end)
 	end)
-end)
-placed(13, function()
-	button(settings, "Reset UI Settings", function()
-		cfg.triggerW, cfg.triggerH, cfg.transparency, cfg.scale = DEFAULTS.triggerW, DEFAULTS.triggerH, DEFAULTS.transparency, DEFAULTS.scale
-		cfg.animations, cfg.watermark, cfg.floating, cfg.reposition, cfg.theme = true, true, true, false, "Midnight"
-		uiScale.Scale = cfg.scale
-		applyTransparency()
-		applyTheme()
-		layoutTriggers()
-		if watermark then watermark.Visible = true end
-		themeBtn.Text = cfg.theme
-		saveCfg()
-		for _, render in ipairs(renderers) do render() end
-		showTab("Settings")
-	end)
-end)
-
----------------------------------------------------------------- credits tab
-local credits = addTab("Credits")
-label(credits, CONFIG.Title .. "\nTool-combo macro menu.\nEdit this text to credit yourself.", 13, "text", { Size = UDim2.new(1, 0, 0, 70) })
-
----------------------------------------------------------------- watermark, open/minimise
-watermark = label(gui, CONFIG.Title, 11, "sub", { AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -4), Size = UDim2.fromOffset(120, 14), TextXAlignment = Enum.TextXAlignment.Right, Visible = cfg.watermark })
-
-local openBtn = new("TextButton", { Text = "OPEN " .. CONFIG.Title:upper(), TextSize = 12, Font = Enum.Font.GothamBold, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 56), Size = UDim2.fromOffset(150, 30), BorderSizePixel = 0, Visible = false }, gui)
-corner(openBtn, 15)
-skin(openBtn, "BackgroundColor3", "bg")
-skin(openBtn, "TextColor3", "text")
-
-local function setOpen(open)
-	if open then
-		openBtn.Visible = false
-		window.Visible = true
-		if cfg.animations then
-			uiScale.Scale = cfg.scale * 0.9
-			TweenService:Create(uiScale, TweenInfo.new(0.15), { Scale = cfg.scale }):Play()
-		else
-			uiScale.Scale = cfg.scale
+	local waitBox = new("TextBox", {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -160, 0.5, 0), Size = UDim2.fromOffset(76, 32),
+		Text = (combo.waits[slotIndex] or 0) > 0 and tostring(combo.waits[slotIndex]) or "",
+		PlaceholderText = "wait (s)", ClearTextOnFocus = false, Font = Enum.Font.GothamMedium, TextSize = 12,
+		BorderSizePixel = 0, BackgroundColor3 = C.divider, TextColor3 = C.text, PlaceholderColor3 = C.dim,
+	}, row)
+	corner(waitBox, 8)
+	waitBox.FocusLost:Connect(function()
+		local n = tonumber(waitBox.Text)
+		if waitBox.Text == "" then
+			combo.waits[slotIndex] = 0
+		elseif n and Util.finite(n) and n >= 0 then
+			combo.waits[slotIndex] = math.min(n, 2)
 		end
-	else
-		picker.Visible = false
-		window.Visible = false
-		openBtn.Visible = true
-	end
+		waitBox.Text = (combo.waits[slotIndex] or 0) > 0 and tostring(combo.waits[slotIndex]) or ""
+		Store.queueSave()
+	end)
+	return row
 end
-minBtn.Activated:Connect(function() setOpen(false) end)
-openBtn.Activated:Connect(function() setOpen(true) end)
 
----------------------------------------------------------------- start
-refreshSlots()
-showTab("Combo")
--- the video opens with the menu minimised and only the open button visible
-setOpen(false)
+function Pages.fillCombo(card, i)
+	UI.clearCard(card)
+	local combo = Store.combos[i]
+	UI.add(card, {
+		type = "toggle", key = "combo" .. i .. "Enabled", title = "Enable Combo " .. i,
+		desc = "Off: Combo " .. i .. " won't run from its controller button.",
+	})
+	UI.add(card, {
+		type = "dropdown", title = "Controller Button", desc = "Controller button that runs Combo " .. i .. ".",
+		options = BUTTON_LABELS,
+		get = function() return buttonLabel(combo.button) or "None" end,
+		set = function(v) combo.button = buttonCode(v); Store.queueSave() end,
+	})
+	UI.add(card, {
+		type = "toggle", title = "Hotbar Number + Left Click at End",
+		desc = "On: Combo " .. i .. " finishes with the hotbar number + a left click. Off: it only uses the tools.",
+		get = function() return combo.endClick end,
+		set = function(v) combo.endClick = v; Store.queueSave() end,
+	})
+	UI.add(card, { type = "info", title = string.format("Slots in use: %d / %d  (empty slots are skipped)", #combo.slots, MAX_SLOTS) })
+	for j = 1, #combo.slots do UI.addSlotRow(card, i, j) end
+	UI.add(card, {
+		type = "button", title = "+ Add Slot", desc = "Adds another tool slot (max " .. MAX_SLOTS .. ").", button = "ADD",
+		run = function()
+			if #combo.slots < MAX_SLOTS then
+				combo.slots[#combo.slots + 1] = ""
+				combo.waits[#combo.slots] = 0
+				Store.queueSave()
+				Pages.fillCombo(card, i)
+			end
+		end,
+	})
+	UI.add(card, {
+		type = "button", title = "- Remove Slot", desc = "Removes the last tool slot (keeps at least 1).", button = "REMOVE",
+		run = function()
+			if #combo.slots > 1 then
+				combo.waits[#combo.slots] = nil
+				combo.slots[#combo.slots] = nil
+				Store.queueSave()
+				Pages.fillCombo(card, i)
+			end
+		end,
+	})
+	UI.add(card, {
+		type = "button", title = "Refresh Tool List", desc = "Reloads the tool lists if a tool is missing.", button = "REFRESH",
+		run = function() Pages.fillCombo(card, i) end,
+	})
+	UI.add(card, {
+		type = "button", title = "Clear Combo " .. i, desc = "Clears every tool in this combo.", button = "CLEAR",
+		run = function()
+			for j = 1, #combo.slots do combo.slots[j] = ""; combo.waits[j] = 0 end
+			Store.queueSave()
+			Pages.fillCombo(card, i)
+		end,
+	})
+end
+
+function Pages.build()
+	UI.add(UI.section(UI.page, "Note"), {
+		type = "info", title = "Note: for brass, use '1 punches' (not 'brass knuckles').",
+		desc = "Items do not need to be in your bottom hotbar. Combos run from your controller buttons. FOV is automatically set to " .. FORCED_FOV .. ".",
+	})
+	for i = 1, COMBO_COUNT do
+		local card = UI.section(UI.page, "Combo " .. i)
+		Pages.comboCards[i] = card
+		Pages.fillCombo(card, i)
+	end
+	local hotbarOptions = {}
+	for n = 1, 9 do hotbarOptions[n] = tostring(n) end
+	local settings = UI.section(UI.page, "Combo Settings")
+	UI.add(settings, {
+		type = "dropdown", key = "comboHotbarKey", options = hotbarOptions, title = "Combo Hotbar Key",
+		desc = "The number key pressed (then a left click) at the end of combos that have it turned on.",
+	})
+	UI.add(settings, {
+		type = "slider", key = "actionDelayMs", min = 0, max = 500, step = 1, suffix = " ms", title = "Action Delay (ms)",
+		desc = "Pause between combo actions. Raise it if combos skip tools. 0 is fastest.",
+	})
+	UI.add(settings, {
+		type = "toggle", key = "reequipPrevious", title = "Re-equip Previous Tool",
+		desc = "After a combo, switch back to the tool you were holding before it started.",
+	})
+	UI.add(settings, {
+		type = "button", title = "Reset Positions", desc = "Puts the menu and the C button back in their default spots.", button = "RESET",
+		run = function() UI.resetPositions() end,
+	})
+end
+
+-- Start-up
+local function unload()
+	Store.save()
+	Janitor.clean()
+	env.ChrisMobileMacroCleanup = nil
+end
+env.ChrisMobileMacroCleanup = unload
+
+UI.build()
+Pages.build()
+
+-- Input: menu key and controller combo buttons
+Janitor.add(UserInputService.InputBegan:Connect(function(input)
+	if UserInputService:GetFocusedTextBox() then return end
+	local code = input.KeyCode
+	if input.UserInputType == Enum.UserInputType.Keyboard then
+		if code == TOGGLE_KEY then UI.toggleVisible() end
+		return
+	end
+	if string.find(input.UserInputType.Name, "Gamepad", 1, true) and code ~= Enum.KeyCode.Unknown then
+		for i, combo in ipairs(Store.combos) do
+			if combo.button ~= "None" and combo.button == code.Name then
+				Macro.run(i)
+				return
+			end
+		end
+	end
+end))
