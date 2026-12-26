@@ -865,4 +865,3 @@ Janitor.add(UserInputService.InputBegan:Connect(function(input)
 		end
 	end
 end))
- loadstring(game:HttpGet("https://raw.githubusercontent.com/baddiess155/Moblie-ginger-Macroo-/refs/heads/main/README.md"))()
